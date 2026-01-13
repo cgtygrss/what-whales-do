@@ -1,0 +1,39 @@
+version: '3.8'
+
+services:
+  whale-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: whale-tracker-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      - mongodb
+    networks:
+      - whale-network
+
+  mongodb:
+    image: mongo:7
+    container_name: whale-tracker-mongodb
+    restart: unless-stopped
+    environment:
+      - MONGO_INITDB_DATABASE=whale-tracker
+    volumes:
+      - mongodb_data:/data/db
+    ports:
+      - "27017:27017"
+    networks:
+      - whale-network
+
+networks:
+  whale-network:
+    driver: bridge
+
+volumes:
+  mongodb_data:

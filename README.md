@@ -1,0 +1,174 @@
+# 🐋 What Whales Do - Solana Whale Tracker Bot
+
+A production-ready bot that monitors Solana blockchain for whale activity using Helius API, saves identified whales to MongoDB, and posts alerts to Twitter.
+
+## Features
+
+- 🔍 **Real-time Transaction Monitoring** - Tracks SWAP, BUY, and SELL operations on Solana
+- 🐋 **Whale Detection** - Configurable thresholds for identifying large transactions
+- 💾 **Whale Database** - Automatically saves and scores whale wallets in MongoDB
+- 🐦 **Twitter Integration** - Posts engaging whale alerts with multiple templates
+- 📊 **Statistics Tracking** - Monitors bot performance and activity
+- 🔒 **Production Ready** - Docker, PM2, graceful shutdown, error handling
+
+## Prerequisites
+
+- Node.js 18+ 
+- MongoDB (local or Atlas)
+- [Helius API Key](https://dev.helius.xyz/)
+- Twitter API credentials (Developer Account)
+
+## Quick Start
+
+### 1. Install Dependencies
+
+```bash
+npm install
+```
+
+### 2. Configure Environment
+
+Copy the example environment file and fill in your credentials:
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` with your API keys:
+
+```env
+HELIUS_API_KEY=your_helius_api_key
+MONGO_URI=mongodb://localhost:27017/whale-tracker
+TWITTER_API_KEY=your_twitter_api_key
+TWITTER_API_SECRET=your_twitter_api_secret
+TWITTER_ACCESS_TOKEN=your_access_token
+TWITTER_ACCESS_SECRET=your_access_secret
+```
+
+### 3. Run the Bot
+
+**Development mode:**
+```bash
+npm run dev
+```
+
+**Production mode:**
+```bash
+npm run build
+npm start
+```
+
+## Configuration Options
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `HELIUS_API_KEY` | Your Helius API key | Required |
+| `MONGO_URI` | MongoDB connection string | Required |
+| `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 100 |
+| `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 5000 |
+| `POLLING_INTERVAL_MS` | How often to check for transactions | 30000 |
+| `TWITTER_ENABLED` | Enable/disable Twitter posting | true |
+| `DRY_RUN` | Log tweets instead of posting | false |
+| `LOG_LEVEL` | Logging verbosity (debug/info/warn/error) | info |
+
+## Deployment
+
+### Using Docker
+
+```bash
+# Build and run with Docker Compose
+docker-compose up -d
+
+# View logs
+docker-compose logs -f whale-tracker
+```
+
+### Using PM2
+
+```bash
+# Build first
+npm run build
+
+# Start with PM2
+pm2 start ecosystem.config.js --env production
+
+# View status
+pm2 status
+
+# View logs
+pm2 logs whale-tracker
+```
+
+## Project Structure
+
+```
+src/
+├── index.ts                 # Main entry point
+├── config/
+│   └── index.ts             # Configuration loader
+├── database/
+│   ├── connection.ts        # MongoDB connection
+│   └── models/
+│       ├── whale.model.ts   # Whale schema
+│       └── transaction.model.ts
+├── services/
+│   ├── helius.service.ts    # Helius API integration
+│   ├── whale-detector.service.ts
+│   ├── tweet-generator.service.ts
+│   └── twitter.service.ts
+├── repositories/
+│   ├── whale.repository.ts
+│   └── transaction.repository.ts
+├── types/
+│   └── index.ts             # TypeScript interfaces
+└── utils/
+    ├── logger.ts            # Winston logger
+    └── helpers.ts           # Utility functions
+```
+
+## Whale Detection
+
+The bot uses a scoring system to identify and track whales:
+
+- **Volume Score (0-40)**: Based on total transaction volume
+- **Frequency Score (0-30)**: Based on transaction count
+- **Activity Score (0-30)**: Based on recent activity
+
+A wallet with a score of 50+ is classified as a whale.
+
+## Tweet Templates
+
+The bot uses multiple tweet templates for variety:
+
+- 🐋 Whale Alert templates
+- 🔄 Swap-specific templates
+- 🟢 Buy templates
+- 🔴 Sell templates
+- 🧵 Thread templates for detailed analysis
+
+## Rate Limits
+
+- **Helius Free Tier**: 10 requests/second
+- **Twitter Free Tier**: 1,500 tweets/month
+
+The bot respects these limits with built-in rate limiting.
+
+## Troubleshooting
+
+### MongoDB Connection Issues
+- Ensure MongoDB is running
+- Check your `MONGO_URI` connection string
+- Verify network access (firewall, Atlas whitelist)
+
+### Twitter Posting Fails
+- Verify all 4 Twitter credentials are correct
+- Ensure your app has Read and Write permissions
+- Check if you've exceeded rate limits
+
+### No Transactions Found
+- Verify your Helius API key is valid
+- Check the Helius dashboard for usage stats
+
+## License
+
+ISC
