@@ -1,28 +1,39 @@
 {
-  "name": "what-whales-do",
-  "version": "1.0.0",
-  "type": "module",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc",
-    "start": "ts-node src/index.ts"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
-  "dependencies": {
-    "@solana/web3.js": "^1.98.4",
-    "dotenv": "^17.2.3",
-    "helius-sdk": "^2.0.5",
-    "mongoose": "^9.1.3",
-    "twitter-api-v2": "^1.28.0"
-  },
-  "devDependencies": {
-    "@types/mongoose": "^5.11.96",
-    "@types/node": "^25.0.8",
-    "ts-node": "^10.9.2",
-    "typescript": "^5.9.3"
-  }
+    "name": "what-whales-do",
+    "version": "1.0.0",
+    "main": "dist/index.js",
+    "scripts": {
+        "dev": "ts-node src/index.ts",
+        "build": "tsc",
+        "start": "node dist/index.js",
+        "start:prod": "NODE_ENV=production node dist/index.js",
+        "lint": "eslint src/**/*.ts",
+        "test": "echo \"No tests yet\" && exit 0"
+    },
+    "keywords": [
+        "solana",
+        "whale",
+        "tracker",
+        "helius",
+        "twitter",
+        "bot"
+    ],
+    "author": "",
+    "license": "ISC",
+    "description": "A production-ready bot that monitors Solana blockchain for whale activity and posts to Twitter",
+    "dependencies": {
+        "dotenv": "^17.2.3",
+        "mongoose": "^9.1.3",
+        "twitter-api-v2": "^1.28.0",
+        "winston": "^3.17.0",
+        "bottleneck": "^2.19.5"
+    },
+    "devDependencies": {
+        "@types/node": "^25.0.8",
+        "ts-node": "^10.9.2",
+        "typescript": "^5.9.3"
+    },
+    "engines": {
+        "node": ">=18.0.0"
+    }
 }
