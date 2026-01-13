@@ -46,7 +46,9 @@ export class WhaleRepository {
     async upsertFromTransaction(
         address: string,
         transaction: ParsedTransaction,
-        isWhale: boolean
+        isWhale: boolean,
+        balanceSol?: number,
+        balanceUsd?: number
     ): Promise<WhaleDocument> {
         const existingWhale = await this.findByAddress(address);
 
@@ -56,6 +58,9 @@ export class WhaleRepository {
             existingWhale.totalVolumeSol += transaction.amountSol;
             existingWhale.totalVolumeUsd += transaction.amountUsd;
             existingWhale.transactionCount += 1;
+
+            if (balanceSol !== undefined) existingWhale.balanceSol = balanceSol;
+            if (balanceUsd !== undefined) existingWhale.balanceUsd = balanceUsd;
 
             if (transaction.amountSol > existingWhale.largestTransactionSol) {
                 existingWhale.largestTransactionSol = transaction.amountSol;
@@ -78,6 +83,8 @@ export class WhaleRepository {
             totalVolumeUsd: transaction.amountUsd,
             transactionCount: 1,
             largestTransactionSol: transaction.amountSol,
+            balanceSol: balanceSol || 0,
+            balanceUsd: balanceUsd || 0,
             tags: [],
             score: isWhale ? 100 : 50, // Initial score based on first transaction
             isTracked: true,
@@ -89,28 +96,33 @@ export class WhaleRepository {
     }
 
     /**
-     * Calculate whale score based on activity
+     * Calculate whale score based on activity and balance
      */
     private calculateScore(whale: WhaleDocument): number {
         let score = 0;
 
-        // Volume score (0-40 points)
-        if (whale.totalVolumeSol >= 10000) score += 40;
-        else if (whale.totalVolumeSol >= 1000) score += 30;
-        else if (whale.totalVolumeSol >= 100) score += 20;
-        else score += 10;
+        // Volume score (0-30 points)
+        if (whale.totalVolumeSol >= 10000) score += 30;
+        else if (whale.totalVolumeSol >= 1000) score += 20;
+        else if (whale.totalVolumeSol >= 100) score += 10;
+        else score += 5;
 
-        // Transaction frequency score (0-30 points)
-        if (whale.transactionCount >= 100) score += 30;
-        else if (whale.transactionCount >= 50) score += 20;
+        // Transaction frequency score (0-20 points)
+        if (whale.transactionCount >= 100) score += 20;
+        else if (whale.transactionCount >= 50) score += 15;
         else if (whale.transactionCount >= 10) score += 10;
         else score += 5;
 
-        // Recent activity score (0-30 points)
+        // Balance score (0-30 points)
+        if (whale.balanceSol >= 10000 || whale.balanceUsd >= 1000000) score += 30;
+        else if (whale.balanceSol >= 1000 || whale.balanceUsd >= 100000) score += 20;
+        else if (whale.balanceSol >= 100 || whale.balanceUsd >= 10000) score += 10;
+
+        // Recent activity score (0-20 points)
         const daysSinceLastActivity = (Date.now() - whale.lastActivity.getTime()) / (1000 * 60 * 60 * 24);
-        if (daysSinceLastActivity < 1) score += 30;
-        else if (daysSinceLastActivity < 7) score += 20;
-        else if (daysSinceLastActivity < 30) score += 10;
+        if (daysSinceLastActivity < 1) score += 20;
+        else if (daysSinceLastActivity < 7) score += 10;
+        else if (daysSinceLastActivity < 30) score += 5;
 
         return Math.min(100, score);
     }

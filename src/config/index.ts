@@ -26,6 +26,8 @@ export interface Config {
     // Whale Detection
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
+    whaleMinBalanceSol: number;
+    whaleMinBalanceUsd: number;
     whaleWalletsSol: string[];
 
     // Bot Settings
@@ -88,6 +90,8 @@ export function loadConfig(): Config {
         // Whale Detection
         whaleThresholdSol: getEnvVarNumber('WHALE_THRESHOLD_SOL', 100),
         whaleThresholdUsd: getEnvVarNumber('WHALE_THRESHOLD_USD', 5000),
+        whaleMinBalanceSol: getEnvVarNumber('WHALE_MIN_BALANCE_SOL', 1000),
+        whaleMinBalanceUsd: getEnvVarNumber('WHALE_MIN_BALANCE_USD', 100000),
         whaleWalletsSol: getEnvVarArray('WHALE_WALLETS_SOL'),
 
         // Bot Settings

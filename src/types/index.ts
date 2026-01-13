@@ -57,6 +57,8 @@ export interface WhaleData {
     totalVolumeUsd: number;
     transactionCount: number;
     largestTransactionSol: number;
+    balanceSol: number;
+    balanceUsd: number;
     tags: string[];
     score: number;
     isTracked: boolean;

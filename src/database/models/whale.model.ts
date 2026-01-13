@@ -41,6 +41,16 @@ const whaleSchema = new Schema<WhaleDocument>(
             required: true,
             default: 0,
         },
+        balanceSol: {
+            type: Number,
+            required: true,
+            default: 0,
+        },
+        balanceUsd: {
+            type: Number,
+            required: true,
+            default: 0,
+        },
         tags: {
             type: [String],
             default: [],

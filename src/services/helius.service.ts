@@ -186,13 +186,13 @@ export class HeliusService {
      */
     private parseTransaction(tx: HeliusTransaction): ParsedTransaction | null {
         try {
-            // Filter for swap/buy/sell transactions
-            const type = this.determineTransactionType(tx);
-            if (!type) return null;
-
-            // Extract swap details
+            // Extract swap details first to help with classification
             const swapDetails = this.extractSwapDetails(tx);
             if (!swapDetails) return null;
+
+            // Filter for swap/buy/sell transactions
+            const type = this.determineTransactionType(tx, swapDetails);
+            if (!type) return null;
 
             const parsed: ParsedTransaction = {
                 signature: tx.signature,
@@ -219,8 +219,37 @@ export class HeliusService {
     /**
      * Determine transaction type from Helius data
      */
-    private determineTransactionType(tx: HeliusTransaction): TransactionType | null {
+    /**
+     * Determine transaction type from Helius data and extracted details
+     */
+    private determineTransactionType(tx: HeliusTransaction, swapDetails?: any): TransactionType | null {
         const txType = tx.type?.toUpperCase();
+
+        // If we have swap details, use them for more accurate classification
+        if (swapDetails) {
+            const { fromToken, toToken } = swapDetails;
+            const stablecoins = new Set([
+                'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+                'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
+            ]);
+
+            // Check if it's a stablecoin swap
+            if (toToken && stablecoins.has(toToken.mint)) {
+                // Buying Stablecoin = Selling something else (e.g. SOL -> USDC)
+                // If input is SOL or undefined (native SOL), it's a SELL
+                if (!fromToken || !stablecoins.has(fromToken.mint)) {
+                    return 'SELL';
+                }
+            }
+
+            if (fromToken && stablecoins.has(fromToken.mint)) {
+                // Selling Stablecoin = Buying something else (e.g. USDC -> SOL)
+                // If output is SOL or undefined (native SOL), it's a BUY
+                if (!toToken || !stablecoins.has(toToken.mint)) {
+                    return 'BUY';
+                }
+            }
+        }
 
         if (txType === 'SWAP') return 'SWAP';
         if (txType === 'BUY') return 'BUY';
@@ -301,6 +330,9 @@ export class HeliusService {
     /**
      * Extract details from Helius swap event
      */
+    /**
+     * Extract details from Helius swap event
+     */
     private extractFromSwapEvent(swap: HeliusSwapEvent): {
         amountSol: number;
         tokenMint?: string;
@@ -313,15 +345,21 @@ export class HeliusService {
         let fromToken: { mint: string; symbol?: string; amount: number; decimals: number } | undefined;
         let toToken: { mint: string; symbol?: string; amount: number; decimals: number } | undefined;
 
-        // Native SOL input
-        if (swap.nativeInput) {
-            amountSol += parseFloat(swap.nativeInput.amount) / 1e9;
-        }
+        // Recursive helper to get all SOL movement from inner swaps
+        const processSwap = (s: HeliusSwapEvent) => {
+            if (s.nativeInput) {
+                amountSol += parseFloat(s.nativeInput.amount) / 1e9;
+            }
+            if (s.nativeOutput) {
+                amountSol += parseFloat(s.nativeOutput.amount) / 1e9;
+            }
+            if (s.innerSwaps && s.innerSwaps.length > 0) {
+                s.innerSwaps.forEach(inner => processSwap(inner));
+            }
+        };
 
-        // Native SOL output
-        if (swap.nativeOutput) {
-            amountSol += parseFloat(swap.nativeOutput.amount) / 1e9;
-        }
+        // Process top-level and inner swaps for SOL volume
+        processSwap(swap);
 
         // Token inputs
         if (swap.tokenInputs?.length) {
@@ -343,6 +381,23 @@ export class HeliusService {
                 amount: parseFloat(output.rawTokenAmount.tokenAmount) / Math.pow(10, output.rawTokenAmount.decimals),
                 decimals: output.rawTokenAmount.decimals,
             };
+        }
+
+        // If no native SOL moved (Token-to-Token swap), try to estimate value from stablecoins
+        if (amountSol === 0 && (fromToken || toToken)) {
+            const stablecoins = new Set([
+                'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+                'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
+            ]);
+
+            if (fromToken && stablecoins.has(fromToken.mint)) {
+                // Input was stablecoin, value is amount
+                // Convert back to estimated SOL amount using current price
+                amountSol = fromToken.amount / solPriceUsd;
+            } else if (toToken && stablecoins.has(toToken.mint)) {
+                // Output was stablecoin
+                amountSol = toToken.amount / solPriceUsd;
+            }
         }
 
         if (amountSol === 0 && !fromToken && !toToken) return null;
@@ -384,6 +439,66 @@ export class HeliusService {
             } catch (error) {
                 logger.error(`Error fetching wallet transactions for ${address}:`, error);
                 return [];
+            }
+        });
+    }
+
+    /**
+     * Get wallet portfolio (SOL balance and total assets value)
+     */
+    async getWalletPortfolio(address: string): Promise<{ solBalance: number; totalUsdValue: number }> {
+        return this.limiter.schedule(async () => {
+            try {
+                // 1. Get SOL balance via standard RPC
+                const accountInfo = await this.rpcCall<any>('getAccountInfo', [address, { encoding: 'jsonParsed' }]);
+                const lamports = accountInfo?.value?.lamports || 0;
+                const solBalance = lamports / 1e9;
+
+                // 2. Get all assets via Helius DAS API to calculate USD value
+                // Note: DAS API requires a different endpoint structure or specific method
+                // We'll use the searchAssets or getAssetsByOwner via the search API
+                const url = `https://mainnet.helius-rpc.com/?api-key=${this.apiKey}`;
+
+                const assetResponse = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 'my-id',
+                        method: 'getAssetsByOwner',
+                        params: {
+                            ownerAddress: address,
+                            page: 1,
+                            limit: 1000,
+                            displayOptions: {
+                                showFungible: true,
+                                showNative: true,
+                            }
+                        },
+                    }),
+                });
+
+                const assetData = await assetResponse.json() as any;
+                let totalUsdValue = solBalance * solPriceUsd;
+
+                if (assetData.result?.items) {
+                    for (const item of assetData.result.items) {
+                        // Check if it's a fungible token with price info
+                        if (item.token_info?.price_info?.total_price) {
+                            totalUsdValue += item.token_info.price_info.total_price;
+                        }
+                    }
+                }
+
+                logger.debug(`Wallet ${address} portfolio: ${solBalance.toFixed(2)} SOL ($${totalUsdValue.toFixed(2)})`);
+
+                return {
+                    solBalance,
+                    totalUsdValue
+                };
+            } catch (error) {
+                logger.error(`Error getting wallet portfolio for ${address}:`, error);
+                return { solBalance: 0, totalUsdValue: 0 };
             }
         });
     }
