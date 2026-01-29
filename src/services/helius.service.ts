@@ -1,4 +1,5 @@
 import Bottleneck from 'bottleneck';
+import { Connection, PublicKey } from '@solana/web3.js';
 import { getConfig } from '../config';
 import logger from '../utils/logger';
 import {
@@ -16,19 +17,28 @@ interface SignatureResult {
 // SOL price cache (could be enhanced with price API)
 let solPriceUsd = 200; // Default fallback, will be updated
 
+// Jupiter Aggregator v6 Program ID
+const JUPITER_PROGRAM_ID = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+
 /**
- * Service for interacting with Helius API using REST endpoints
+ * Service for interacting with Helius API using REST endpoints and WebSockets
  */
 export class HeliusService {
     private apiKey: string;
     private rpcUrl: string;
+    private connection: Connection;
     private limiter: Bottleneck;
     private lastProcessedSignature: string | null = null;
+    private isMonitoring: boolean = false;
+    private subscriptionId: number | null = null;
 
     constructor() {
         const config = getConfig();
         this.apiKey = config.heliusApiKey;
         this.rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${this.apiKey}`;
+
+        // Initialize Solana Connection
+        this.connection = new Connection(this.rpcUrl, 'confirmed');
 
         // Rate limiter: 10 requests per second for free tier
         this.limiter = new Bottleneck({
@@ -100,53 +110,77 @@ export class HeliusService {
     }
 
     /**
-     * Fetch recent swap/buy/sell transactions
+     * Start monitoring transactions for Jupiter Aggregator using WebSocket
      */
-    async getRecentTransactions(limit: number = 100): Promise<ParsedTransaction[]> {
-        return this.limiter.schedule(async () => {
+    async monitorTransactions(callback: (transactions: ParsedTransaction[]) => Promise<void>): Promise<void> {
+        if (this.isMonitoring) {
+            logger.warn('Already monitoring transactions');
+            return;
+        }
+
+        this.isMonitoring = true;
+        const jupiterPublicKey = new PublicKey(JUPITER_PROGRAM_ID);
+
+        logger.info(`Started monitoring transactions for Jupiter Program: ${JUPITER_PROGRAM_ID}`);
+
+        // Buffer for batch processing
+        let signatureBuffer: Set<string> = new Set();
+        const BATCH_INTERVAL_MS = 2000; // Process every 2 seconds
+
+        // Set up the batch processor interval
+        const intervalId = setInterval(async () => {
+            if (signatureBuffer.size === 0) return;
+
+            const signatures = Array.from(signatureBuffer);
+            signatureBuffer.clear(); // Clear buffer immediately
+
             try {
-                logger.debug(`Fetching ${limit} recent transactions...`);
+                logger.debug(`Processing batch of ${signatures.length} signatures...`);
 
-                // Use enhanced API to get parsed transactions
-                const transactions = await this.fetchEnhancedTransactions(limit);
+                // Fetch enhanced transaction details
+                const enhancedTxs = await this.getEnhancedTransactions(signatures);
 
-                const parsed = transactions
+                // Parse and filter
+                const parsed = enhancedTxs
                     .map((tx: HeliusTransaction) => this.parseTransaction(tx))
                     .filter((tx: ParsedTransaction | null): tx is ParsedTransaction => tx !== null);
 
-                logger.info(`Fetched ${parsed.length} valid transactions`);
-                return parsed;
+                if (parsed.length > 0) {
+                    await callback(parsed);
+                }
             } catch (error) {
-                logger.error('Error fetching transactions:', error);
-                throw error;
+                logger.error('Error processing transaction batch:', error);
             }
-        });
+        }, BATCH_INTERVAL_MS);
+
+        // Subscribe to logs
+        try {
+            this.subscriptionId = this.connection.onLogs(
+                jupiterPublicKey,
+                (logs) => {
+                    if (logs.err) return; // Skip failed transactions
+                    signatureBuffer.add(logs.signature);
+                },
+                'confirmed'
+            );
+        } catch (error) {
+            logger.error('Failed to subscribe to logs:', error);
+            this.isMonitoring = false;
+            clearInterval(intervalId);
+            throw error;
+        }
     }
 
     /**
-     * Fetch enhanced transactions from Helius
+     * Stop monitoring transactions
      */
-    private async fetchEnhancedTransactions(limit: number): Promise<HeliusTransaction[]> {
-        try {
-            // Get recent transactions from Jupiter aggregator
-            const signatures = await this.rpcCall<SignatureResult[]>(
-                'getSignaturesForAddress',
-                ['JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', { limit }]
-            );
-
-            if (!signatures || signatures.length === 0) {
-                return [];
-            }
-
-            // Get enhanced transaction data for each signature
-            const sigs = signatures.map((sig: SignatureResult) => sig.signature);
-            const enhancedTxs = await this.getEnhancedTransactions(sigs);
-
-            return enhancedTxs;
-        } catch (error) {
-            logger.error('Error fetching enhanced transactions:', error);
-            return [];
+    async stopMonitoring(): Promise<void> {
+        if (this.subscriptionId !== null) {
+            await this.connection.removeOnLogsListener(this.subscriptionId);
+            this.subscriptionId = null;
         }
+        this.isMonitoring = false;
+        logger.info('Stopped monitoring transactions');
     }
 
     /**
@@ -216,9 +250,6 @@ export class HeliusService {
         }
     }
 
-    /**
-     * Determine transaction type from Helius data
-     */
     /**
      * Determine transaction type from Helius data and extracted details
      */
@@ -327,9 +358,6 @@ export class HeliusService {
         }
     }
 
-    /**
-     * Extract details from Helius swap event
-     */
     /**
      * Extract details from Helius swap event
      */

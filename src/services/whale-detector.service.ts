@@ -139,7 +139,9 @@ export class WhaleDetectorService {
             totalProcessed++;
 
             // All transactions reaching here are >= $50k and thus are alerts
-            whaleTransactions.push(tx);
+            // EDIT: This comment was incorrect. This block is reached by all transactions >= DB save threshold.
+            // We only want to alert if it was pushed to whaleTransactions in the block above.
+
 
             if (isWhale) {
                 // Check if this is a new whale

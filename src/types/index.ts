@@ -82,6 +82,8 @@ export interface TransactionData {
     timestamp: Date;
     tweeted: boolean;
     tweetId?: string;
+    telegramSent: boolean;
+    telegramMessageId?: string;
     isWhaleTransaction: boolean;
     alertType?: 'WHALE' | 'HIGH_VALUE';
 }

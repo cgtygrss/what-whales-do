@@ -23,6 +23,14 @@ export interface Config {
         enabled: boolean;
     };
 
+    // Telegram
+    telegram: {
+        botToken: string;
+        chatId: string;
+        enabled: boolean;
+        adminChatIds?: string[];
+    };
+
     // Whale Detection
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
@@ -39,6 +47,15 @@ export interface Config {
     pollingIntervalMs: number;
     logLevel: string;
     dryRun: boolean;
+
+    // Premium / Payments
+    premium: {
+        priceCents: number;
+        currency: string;
+        periodDays: number;
+        walletAddress?: string;
+        trialDays: number;
+    };
 }
 
 function getEnvVar(key: string, required: boolean = true): string {
@@ -90,6 +107,23 @@ export function loadConfig(): Config {
             clientId: getEnvVar('TWITTER_CLIENT_ID', false),
             clientSecret: getEnvVar('TWITTER_CLIENT_SECRET', false),
             enabled: getEnvVarBoolean('TWITTER_ENABLED', true),
+        },
+
+        // Telegram
+        telegram: {
+            botToken: getEnvVar('TELEGRAM_BOT_TOKEN', false),
+            chatId: getEnvVar('TELEGRAM_CHAT_ID', false),
+            enabled: getEnvVarBoolean('TELEGRAM_ENABLED', true),
+            adminChatIds: getEnvVarArray('TELEGRAM_ADMIN_CHAT_IDS'),
+        },
+
+        // Premium / Payments
+        premium: {
+            priceCents: getEnvVarNumber('PREMIUM_PRICE_CENTS', 500),
+            currency: getEnvVar('PREMIUM_CURRENCY', false) || 'USD',
+            periodDays: getEnvVarNumber('PREMIUM_PERIOD_DAYS', 30),
+            walletAddress: getEnvVar('PAYMENT_WALLET_ADDRESS', false),
+            trialDays: getEnvVarNumber('PREMIUM_TRIAL_DAYS', 7),
         },
 
         // Whale Detection

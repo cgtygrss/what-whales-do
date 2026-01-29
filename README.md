@@ -169,6 +169,32 @@ The bot respects these limits with built-in rate limiting.
 - Verify your Helius API key is valid
 - Check the Helius dashboard for usage stats
 
+## Telegram Integration
+
+This project also supports a Telegram bot to receive whale alerts and control the bot remotely.
+
+Add the following to your `.env`:
+
+```env
+TELEGRAM_ENABLED=true
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+TELEGRAM_CHAT_ID=your_chat_id   # optional (the bot can discover it from messages if not set)
+```
+
+Commands supported via Telegram (send to your bot):
+- `/start` - Welcome message
+- `/help` - List of commands
+- `/status` - Basic uptime and DB stats
+- `/stats` - Detailed DB statistics
+- `/last [n]` - Show the last n recent transactions (default 5, max 20)
+- `/menu` - Open the interactive menu
+- `/subscribe` - Subscribe this chat to alerts
+- `/unsubscribe` - Unsubscribe this chat from alerts
+
+Notes:
+- The bot runs in polling mode by default (no webhooks), so just supply the bot token and start the app.
+- For production it's recommended to provide `TELEGRAM_CHAT_ID` (a numeric chat id) to ensure alerts are sent to the correct chat.
+
 ## License
 
 ISC

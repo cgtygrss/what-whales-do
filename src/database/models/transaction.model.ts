@@ -50,6 +50,14 @@ const transactionSchema = new Schema<TransactionDocument>(
             type: String,
             default: null,
         },
+        telegramSent: {
+            type: Boolean,
+            default: false,
+        },
+        telegramMessageId: {
+            type: String,
+            default: null,
+        },
         isWhaleTransaction: {
             type: Boolean,
             default: false,

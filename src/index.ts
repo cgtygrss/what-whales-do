@@ -11,11 +11,11 @@ import { connectDatabase, disconnectDatabase } from './database/connection';
 import { heliusService } from './services/helius.service';
 import { whaleDetectorService } from './services/whale-detector.service';
 import { twitterService } from './services/twitter.service';
-import { BotStats } from './types';
+import { telegramService } from './services/telegram.service';
+import { BotStats, ParsedTransaction } from './types';
 
 // Bot state
 let isRunning = false;
-let pollInterval: NodeJS.Timeout | null = null;
 
 const stats: BotStats = {
     startedAt: new Date(),
@@ -26,23 +26,12 @@ const stats: BotStats = {
 };
 
 /**
- * Main polling loop
+ * Handle incoming transactions from the event listener
  */
-async function poll(): Promise<void> {
+async function handleTransactions(transactions: ParsedTransaction[]): Promise<void> {
     if (!isRunning) return;
 
     try {
-        logger.debug('Starting poll cycle...');
-        stats.lastPolledAt = new Date();
-
-        // Fetch recent transactions from Helius
-        const transactions = await heliusService.getRecentTransactions(50);
-
-        if (transactions.length === 0) {
-            logger.debug('No new transactions found');
-            return;
-        }
-
         // Process transactions through whale detector
         const { whaleTransactions, newWhales, totalProcessed } =
             await whaleDetectorService.processTransactions(transactions);
@@ -60,6 +49,11 @@ async function poll(): Promise<void> {
                 if (tweetId) {
                     stats.tweetsPosted++;
                 }
+
+                // Also send Telegram alerts (faster, separate rate limiting)
+                if (telegramService.isReady()) {
+                    await telegramService.postWhaleAlert(tx);
+                }
             }
         }
 
@@ -73,7 +67,7 @@ async function poll(): Promise<void> {
 
     } catch (error) {
         stats.errors++;
-        logger.error('Error during poll cycle:', error);
+        logger.error('Error processing transactions:', error);
     }
 }
 
@@ -86,8 +80,9 @@ async function start(): Promise<void> {
     logger.info('🐋 Starting Whale Tracker Bot...');
     logger.info(`Configuration:`);
     logger.info(`  - Whale threshold: ${config.whaleThresholdSol} SOL / $${config.whaleThresholdUsd} USD`);
-    logger.info(`  - Polling interval: ${config.pollingIntervalMs}ms`);
+    logger.info(`  - Event Listener: Enabled (Jupiter Aggregator)`);
     logger.info(`  - Twitter enabled: ${config.twitter.enabled}`);
+    logger.info(`  - Telegram enabled: ${config.telegram.enabled}`);
     logger.info(`  - Dry run mode: ${config.dryRun}`);
 
     try {
@@ -102,18 +97,23 @@ async function start(): Promise<void> {
             }
         }
 
-        // Start polling
+        // Verify Telegram bot (if enabled)
+        if (config.telegram.enabled && !config.dryRun) {
+            const verified = await telegramService.verifyBot();
+            if (!verified) {
+                logger.warn('Telegram bot could not be verified. Messages may fail.');
+            }
+        }
+
+        // Start listening
         isRunning = true;
         stats.startedAt = new Date();
 
         logger.info('✅ Bot started successfully!');
-        logger.info(`Polling every ${config.pollingIntervalMs / 1000} seconds...`);
+        logger.info(`Listening for transactions...`);
 
-        // Initial poll
-        await poll();
-
-        // Set up polling interval
-        pollInterval = setInterval(poll, config.pollingIntervalMs);
+        // Start monitoring transactions
+        await heliusService.monitorTransactions(handleTransactions);
 
     } catch (error) {
         logger.error('Failed to start bot:', error);
@@ -128,10 +128,8 @@ async function stop(): Promise<void> {
     logger.info('Stopping Whale Tracker Bot...');
     isRunning = false;
 
-    if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-    }
+    // Stop monitoring
+    await heliusService.stopMonitoring();
 
     // Print final stats
     const uptime = Date.now() - stats.startedAt.getTime();

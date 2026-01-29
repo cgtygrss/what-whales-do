@@ -68,6 +68,17 @@ export class TransactionRepository {
     }
 
     /**
+     * Mark a transaction as telegramed
+     */
+    async markAsTelegramed(signature: string, messageId: string): Promise<TransactionDocument | null> {
+        return TransactionModel.findOneAndUpdate(
+            { signature },
+            { telegramSent: true, telegramMessageId: messageId },
+            { new: true }
+        );
+    }
+
+    /**
      * Get recent transactions by wallet
      */
     async getByWallet(
