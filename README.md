@@ -1,6 +1,6 @@
 # 🐋 What Whales Do - Solana Whale Tracker Bot
 
-A production-ready bot that monitors Solana blockchain for whale activity using Helius API, saves identified whales to MongoDB, and posts alerts to Twitter.
+A production-ready bot that monitors Solana blockchain for whale activity using Helius API, saves identified whales to MongoDB, and posts alerts to Twitter/Telegram.
 
 ## Features
 
@@ -8,15 +8,39 @@ A production-ready bot that monitors Solana blockchain for whale activity using 
 - 🐋 **Whale Detection** - Configurable thresholds for identifying large transactions
 - 💾 **Whale Database** - Automatically saves and scores whale wallets in MongoDB
 - 🐦 **Twitter Integration** - Posts engaging whale alerts with multiple templates
+- 📱 **Telegram Bot** - Interactive bot with commands and real-time alerts
+- 📡 **Webhook Mode** - Cost-efficient Helius webhooks (90%+ cost reduction!)
 - 📊 **Statistics Tracking** - Monitors bot performance and activity
 - 🔒 **Production Ready** - Docker, PM2, graceful shutdown, error handling
+
+## Monitoring Modes
+
+### 🎯 Webhook Mode (Recommended - Cost Efficient!)
+
+Instead of polling every transaction, Helius pushes data directly to your server. This reduces API costs by 90%+.
+
+**Requirements:**
+- A publicly accessible server (or use ngrok for development)
+- Set `WEBHOOK_PUBLIC_URL` in your `.env`
+
+**How it works:**
+1. Bot starts an Express server on `WEBHOOK_PORT`
+2. Registers a webhook with Helius API
+3. Helius sends transaction data to your `/webhook/helius` endpoint
+4. Only whale-level transactions are processed
+
+### 🔌 WebSocket Mode (Legacy)
+
+Falls back to this mode if `WEBHOOK_PUBLIC_URL` is not configured. Higher cost but works without a public server.
 
 ## Prerequisites
 
 - Node.js 18+ 
 - MongoDB (local or Atlas)
 - [Helius API Key](https://dev.helius.xyz/)
-- Twitter API credentials (Developer Account)
+- Twitter API credentials (optional)
+- Telegram Bot Token (optional)
+- Public URL for webhook mode (ngrok, Railway, etc.)
 
 ## Quick Start
 
@@ -64,12 +88,33 @@ npm start
 |----------|-------------|---------|
 | `HELIUS_API_KEY` | Your Helius API key | Required |
 | `MONGO_URI` | MongoDB connection string | Required |
-| `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 100 |
-| `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 5000 |
-| `POLLING_INTERVAL_MS` | How often to check for transactions | 30000 |
-| `TWITTER_ENABLED` | Enable/disable Twitter posting | true |
-| `DRY_RUN` | Log tweets instead of posting | false |
-| `LOG_LEVEL` | Logging verbosity (debug/info/warn/error) | info |
+| `WEBHOOK_ENABLED` | Enable webhook mode | true |
+| `WEBHOOK_PORT` | Port for webhook server | 3000 |
+| `WEBHOOK_PUBLIC_URL` | Public URL for webhooks | - |
+| `WEBHOOK_SECRET` | Auth secret for webhooks | - |
+| `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 500 |
+| `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 100000 |
+| `TWITTER_ENABLED` | Enable/disable Twitter posting | false |
+| `TELEGRAM_ENABLED` | Enable/disable Telegram bot | false |
+| `DRY_RUN` | Log instead of posting | false |
+| `LOG_LEVEL` | Logging verbosity | info |
+
+## Webhook Setup Guide
+
+### For Development (using ngrok)
+
+1. Install ngrok: `brew install ngrok` or [download](https://ngrok.com/)
+2. Start ngrok: `ngrok http 3000`
+3. Copy the https URL (e.g., `https://abc123.ngrok.io`)
+4. Set in `.env`: `WEBHOOK_PUBLIC_URL=https://abc123.ngrok.io`
+5. Run the bot: `npm run dev`
+
+### For Production
+
+1. Deploy to a server with a public IP/domain
+2. Set `WEBHOOK_PUBLIC_URL` to your domain (e.g., `https://your-app.com`)
+3. Ensure port 3000 (or your `WEBHOOK_PORT`) is accessible
+4. The bot will automatically register the webhook with Helius
 
 ## Deployment
 

@@ -1,0 +1,176 @@
+/**
+ * Webhook Server
+ * Express server to receive Helius webhook payloads
+ */
+
+import express, { Express, Request, Response, NextFunction } from 'express';
+import { Server } from 'http';
+import { HeliusWebhookPayload, WebhookConfig } from './webhook.types';
+import logger from '../../shared/utils/logger';
+
+export type WebhookHandler = (transactions: HeliusWebhookPayload[]) => Promise<void>;
+
+export class WebhookServer {
+    private app: Express;
+    private server: Server | null = null;
+    private config: WebhookConfig;
+    private handler: WebhookHandler | null = null;
+
+    constructor(config: WebhookConfig) {
+        this.config = config;
+        this.app = express();
+        this.setupMiddleware();
+        this.setupRoutes();
+    }
+
+    private setupMiddleware(): void {
+        // Parse JSON bodies
+        this.app.use(express.json({ limit: '10mb' }));
+
+        // Request logging
+        this.app.use((req: Request, _res: Response, next: NextFunction) => {
+            logger.debug(`${req.method} ${req.path}`, {
+                ip: req.ip,
+                userAgent: req.get('user-agent'),
+            });
+            next();
+        });
+
+        // Auth header validation (if secret is configured)
+        if (this.config.secret) {
+            this.app.use(this.config.path, (req: Request, res: Response, next: NextFunction) => {
+                const authHeader = req.get('Authorization');
+                if (authHeader !== this.config.secret) {
+                    logger.warn('Webhook request with invalid auth header', {
+                        ip: req.ip,
+                        receivedHeader: authHeader?.substring(0, 10) + '...',
+                    });
+                    res.status(401).json({ error: 'Unauthorized' });
+                    return;
+                }
+                next();
+            });
+        }
+    }
+
+    private setupRoutes(): void {
+        // Health check endpoint
+        this.app.get('/health', (_req: Request, res: Response) => {
+            res.json({ 
+                status: 'ok', 
+                uptime: process.uptime(),
+                timestamp: new Date().toISOString(),
+            });
+        });
+
+        // Webhook endpoint
+        this.app.post(this.config.path, async (req: Request, res: Response) => {
+            try {
+                const payload = req.body as HeliusWebhookPayload[];
+
+                if (!Array.isArray(payload)) {
+                    logger.warn('Received non-array webhook payload');
+                    res.status(400).json({ error: 'Expected array of transactions' });
+                    return;
+                }
+
+                logger.info(`📥 Received webhook with ${payload.length} transaction(s)`);
+
+                // Acknowledge immediately (best practice for webhooks)
+                res.status(200).json({ received: true, count: payload.length });
+
+                // Process asynchronously
+                if (this.handler) {
+                    this.processWebhook(payload).catch(err => {
+                        logger.error('Error processing webhook:', err);
+                    });
+                }
+            } catch (error) {
+                logger.error('Error handling webhook request:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // 404 handler
+        this.app.use((_req: Request, res: Response) => {
+            res.status(404).json({ error: 'Not found' });
+        });
+
+        // Error handler
+        this.app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+            logger.error('Unhandled error:', err);
+            res.status(500).json({ error: 'Internal server error' });
+        });
+    }
+
+    private async processWebhook(transactions: HeliusWebhookPayload[]): Promise<void> {
+        if (!this.handler) {
+            logger.warn('No webhook handler registered');
+            return;
+        }
+
+        const startTime = Date.now();
+        try {
+            await this.handler(transactions);
+            logger.debug(`Processed ${transactions.length} transactions in ${Date.now() - startTime}ms`);
+        } catch (error) {
+            logger.error('Webhook handler error:', error);
+        }
+    }
+
+    /**
+     * Register a handler for incoming webhook transactions
+     */
+    onWebhook(handler: WebhookHandler): void {
+        this.handler = handler;
+        logger.info('Webhook handler registered');
+    }
+
+    /**
+     * Start the webhook server
+     */
+    async start(): Promise<void> {
+        return new Promise((resolve, reject) => {
+            try {
+                const host = this.config.host || '0.0.0.0';
+                this.server = this.app.listen(this.config.port, host, () => {
+                    logger.info(`🚀 Webhook server listening on ${host}:${this.config.port}`);
+                    logger.info(`   Webhook endpoint: POST ${this.config.path}`);
+                    logger.info(`   Health check: GET /health`);
+                    resolve();
+                });
+
+                this.server.on('error', (err) => {
+                    logger.error('Webhook server error:', err);
+                    reject(err);
+                });
+            } catch (error) {
+                reject(error);
+            }
+        });
+    }
+
+    /**
+     * Stop the webhook server
+     */
+    async stop(): Promise<void> {
+        return new Promise((resolve) => {
+            if (this.server) {
+                this.server.close(() => {
+                    logger.info('Webhook server stopped');
+                    this.server = null;
+                    resolve();
+                });
+            } else {
+                resolve();
+            }
+        });
+    }
+
+    /**
+     * Get the Express app instance (for testing)
+     */
+    getApp(): Express {
+        return this.app;
+    }
+}

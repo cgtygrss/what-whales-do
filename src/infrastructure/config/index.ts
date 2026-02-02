@@ -1,0 +1,127 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { AppConfig } from '../../shared/types';
+import { ConfigurationError } from '../../shared/errors';
+
+// Load environment variables
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+function getEnvVar(key: string, required: boolean = true): string {
+    const value = process.env[key];
+    if (required && !value) {
+        throw new ConfigurationError(`Missing required environment variable: ${key}`);
+    }
+    return value || '';
+}
+
+function getEnvVarNumber(key: string, defaultValue: number): number {
+    const value = process.env[key];
+    if (!value) return defaultValue;
+    const parsed = parseInt(value, 10);
+    if (isNaN(parsed)) {
+        throw new ConfigurationError(`Environment variable ${key} must be a number`);
+    }
+    return parsed;
+}
+
+function getEnvVarBoolean(key: string, defaultValue: boolean): boolean {
+    const value = process.env[key];
+    if (!value) return defaultValue;
+    return value.toLowerCase() === 'true';
+}
+
+function getEnvVarArray(key: string): string[] {
+    const value = process.env[key];
+    if (!value) return [];
+    return value.split(',').map(s => s.trim()).filter(s => s.length > 0);
+}
+
+let configInstance: AppConfig | null = null;
+
+export function loadConfig(): AppConfig {
+    if (configInstance) {
+        return configInstance;
+    }
+
+    const heliusApiKey = getEnvVar('HELIUS_API_KEY');
+
+    configInstance = {
+        // Helius
+        heliusApiKey,
+        heliusRpcUrl:
+            getEnvVar('HELIUS_RPC_URL', false) ||
+            `https://mainnet.helius-rpc.com/?api-key=${heliusApiKey}`,
+
+        // MongoDB
+        mongoUri: getEnvVar('MONGO_URI'),
+
+        // Twitter
+        twitter: {
+            apiKey: getEnvVar('TWITTER_API_KEY', false),
+            apiSecret: getEnvVar('TWITTER_API_SECRET', false),
+            accessToken: getEnvVar('TWITTER_ACCESS_TOKEN', false),
+            accessSecret: getEnvVar('TWITTER_ACCESS_SECRET', false),
+            clientId: getEnvVar('TWITTER_CLIENT_ID', false),
+            clientSecret: getEnvVar('TWITTER_CLIENT_SECRET', false),
+            enabled: getEnvVarBoolean('TWITTER_ENABLED', false),
+        },
+
+        // Telegram
+        telegram: {
+            botToken: getEnvVar('TELEGRAM_BOT_TOKEN', false),
+            chatId: getEnvVar('TELEGRAM_CHAT_ID', false),
+            enabled: getEnvVarBoolean('TELEGRAM_ENABLED', false),
+            adminChatIds: getEnvVarArray('TELEGRAM_ADMIN_CHAT_IDS'),
+        },
+
+        // Webhook (Helius)
+        webhook: {
+            enabled: getEnvVarBoolean('WEBHOOK_ENABLED', true),
+            port: getEnvVarNumber('WEBHOOK_PORT', 3000),
+            path: getEnvVar('WEBHOOK_PATH', false) || '/webhook/helius',
+            publicUrl: getEnvVar('WEBHOOK_PUBLIC_URL', false) || '',
+            secret: getEnvVar('WEBHOOK_SECRET', false) || undefined,
+        },
+
+        // Whale Detection
+        whaleThresholdSol: getEnvVarNumber('WHALE_THRESHOLD_SOL', 500),
+        whaleThresholdUsd: getEnvVarNumber('WHALE_THRESHOLD_USD', 100000),
+        whaleMinBalanceSol: getEnvVarNumber('WHALE_MIN_BALANCE_SOL', 1000),
+        whaleMinBalanceUsd: getEnvVarNumber('WHALE_MIN_BALANCE_USD', 200000),
+        whaleWalletsSol: getEnvVarArray('WHALE_WALLETS_SOL'),
+
+        // Tiered Alerts
+        alertThresholdUsd: getEnvVarNumber('ALERT_THRESHOLD_USD', 50000),
+        whaleCheckThresholdUsd: getEnvVarNumber('WHALE_CHECK_THRESHOLD_USD', 100000),
+        dbSaveThresholdUsd: getEnvVarNumber('DB_SAVE_THRESHOLD_USD', 1000),
+
+        // Bot Settings
+        pollingIntervalMs: getEnvVarNumber('POLLING_INTERVAL_MS', 5000),
+        logLevel: getEnvVar('LOG_LEVEL', false) || 'info',
+        dryRun: getEnvVarBoolean('DRY_RUN', false),
+
+        // Premium
+        premium: {
+            priceCents: getEnvVarNumber('PREMIUM_PRICE_CENTS', 999),
+            currency: getEnvVar('PREMIUM_CURRENCY', false) || 'USD',
+            periodDays: getEnvVarNumber('PREMIUM_PERIOD_DAYS', 30),
+            walletAddress: getEnvVar('PREMIUM_WALLET_ADDRESS', false),
+            trialDays: getEnvVarNumber('PREMIUM_TRIAL_DAYS', 7),
+        },
+    };
+
+    return configInstance;
+}
+
+export function getConfig(): AppConfig {
+    if (!configInstance) {
+        return loadConfig();
+    }
+    return configInstance;
+}
+
+export function resetConfig(): void {
+    configInstance = null;
+}
+
+export default { loadConfig, getConfig, resetConfig };
