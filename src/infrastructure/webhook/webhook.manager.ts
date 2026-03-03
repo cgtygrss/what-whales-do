@@ -59,14 +59,11 @@ export class WebhookManager {
     ): Promise<T> {
         const url = `${HELIUS_API_BASE}${endpoint}?api-key=${this.apiKey}`;
 
-        const options: RequestInit = {
-            method,
-            headers: {
-                'Content-Type': 'application/json',
-            },
-        };
+        const headers: Record<string, string> = {};
+        const options: RequestInit = { method, headers };
 
         if (body) {
+            headers['Content-Type'] = 'application/json';
             options.body = JSON.stringify(body);
         }
 
