@@ -81,6 +81,7 @@ export function loadConfig(): AppConfig {
             path: getEnvVar('WEBHOOK_PATH', false) || '/webhook/helius',
             publicUrl: getEnvVar('WEBHOOK_PUBLIC_URL', false) || '',
             secret: getEnvVar('WEBHOOK_SECRET', false) || undefined,
+            minProcessSol: getEnvVarNumber('WEBHOOK_MIN_PROCESS_SOL', 50),
         },
 
         // Whale Detection
@@ -93,7 +94,7 @@ export function loadConfig(): AppConfig {
         // Tiered Alerts
         alertThresholdUsd: getEnvVarNumber('ALERT_THRESHOLD_USD', 50000),
         whaleCheckThresholdUsd: getEnvVarNumber('WHALE_CHECK_THRESHOLD_USD', 100000),
-        dbSaveThresholdUsd: getEnvVarNumber('DB_SAVE_THRESHOLD_USD', 1000),
+        dbSaveThresholdUsd: getEnvVarNumber('DB_SAVE_THRESHOLD_USD', 5000),
 
         // Bot Settings
         pollingIntervalMs: getEnvVarNumber('POLLING_INTERVAL_MS', 5000),

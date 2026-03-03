@@ -56,8 +56,8 @@ export class WebhookServer {
     private setupRoutes(): void {
         // Health check endpoint
         this.app.get('/health', (_req: Request, res: Response) => {
-            res.json({ 
-                status: 'ok', 
+            res.json({
+                status: 'ok',
                 uptime: process.uptime(),
                 timestamp: new Date().toISOString(),
             });
@@ -74,14 +74,22 @@ export class WebhookServer {
                     return;
                 }
 
-                logger.info(`📥 Received webhook with ${payload.length} transaction(s)`);
+                // Pre-filter: only forward SWAP transactions to the handler
+                const swapPayloads = payload.filter(tx => tx.type === 'SWAP');
+                const droppedCount = payload.length - swapPayloads.length;
+
+                if (droppedCount > 0) {
+                    logger.debug(`🔽 Pre-filter: dropped ${droppedCount}/${payload.length} non-SWAP transactions`);
+                }
+
+                logger.info(`📥 Received ${payload.length} tx(s), forwarding ${swapPayloads.length} SWAP(s)`);
 
                 // Acknowledge immediately (best practice for webhooks)
-                res.status(200).json({ received: true, count: payload.length });
+                res.status(200).json({ received: true, count: payload.length, forwarded: swapPayloads.length });
 
-                // Process asynchronously
-                if (this.handler) {
-                    this.processWebhook(payload).catch(err => {
+                // Process asynchronously — only if there are SWAP transactions
+                if (this.handler && swapPayloads.length > 0) {
+                    this.processWebhook(swapPayloads).catch(err => {
                         logger.error('Error processing webhook:', err);
                     });
                 }

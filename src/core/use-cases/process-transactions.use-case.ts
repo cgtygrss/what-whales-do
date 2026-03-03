@@ -24,18 +24,19 @@ import logger from '../../shared/utils/logger';
 
 interface ProcessTransactionsInput {
     transactions: ParsedTransactionDTO[];
+    /** When false, skips expensive RPC calls (getWalletPortfolio) to save Helius credits */
+    hasSubscribers?: boolean;
 }
 
 export class ProcessTransactionsUseCase
-    implements IUseCase<ProcessTransactionsInput, ProcessedTransactionsResult>
-{
+    implements IUseCase<ProcessTransactionsInput, ProcessedTransactionsResult> {
     private processedSignatures: Set<string> = new Set();
     private walletBalanceCache: Map<
         string,
         { lastCheck: number; solBalance: number; usdValue: number }
     > = new Map();
 
-    private readonly BALANCE_CACHE_TTL = 10 * 60 * 1000; // 10 minutes
+    private readonly BALANCE_CACHE_TTL = 30 * 60 * 1000; // 30 minutes (longer TTL to save credits)
     private readonly MAX_PROCESSED_CACHE = 10000;
     private readonly MAX_WALLET_CACHE = 5000;
 
@@ -61,22 +62,66 @@ export class ProcessTransactionsUseCase
     async execute(
         input: ProcessTransactionsInput
     ): Promise<ProcessedTransactionsResult> {
-        const { transactions } = input;
+        const { transactions, hasSubscribers = true } = input;
         const whaleTransactions: ParsedTransactionDTO[] = [];
         const newWhales: string[] = [];
         let totalProcessed = 0;
 
+        if (!hasSubscribers) {
+            // No subscribers → minimal processing, save to DB only, skip all RPC calls
+            logger.debug(`💤 No subscribers — saving ${transactions.length} tx(s) to DB only (no RPC calls)`);
+            for (const tx of transactions) {
+                if (this.processedSignatures.has(tx.signature)) continue;
+                if (tx.amountUsd < this.config.dbSaveThresholdUsd) continue;
+
+                const exists = await this.transactionRepository.exists(tx.signature);
+                if (exists) {
+                    this.processedSignatures.add(tx.signature);
+                    continue;
+                }
+
+                this.processedSignatures.add(tx.signature);
+
+                const transactionEntity = new Transaction({
+                    signature: tx.signature,
+                    type: tx.type,
+                    walletAddress: tx.walletAddress,
+                    tokenMint: tx.tokenMint,
+                    tokenSymbol: tx.tokenSymbol,
+                    tokenName: tx.tokenName,
+                    amountToken: tx.amountToken,
+                    amountSol: tx.amountSol,
+                    amountUsd: tx.amountUsd,
+                    timestamp: tx.timestamp,
+                    slot: tx.slot,
+                    fromToken: tx.fromToken,
+                    toToken: tx.toToken,
+                    alertType: undefined,
+                    tweeted: false,
+                    telegramSent: false,
+                    isWhaleTransaction: false,
+                });
+
+                await this.transactionRepository.save(transactionEntity.toEntity());
+                totalProcessed++;
+            }
+
+            this.cleanupCaches();
+            return { whaleTransactions, newWhales, totalProcessed };
+        }
+
+        // Subscribers exist → full processing with whale detection & alerts
         for (const tx of transactions) {
             const result = await this.processTransaction(tx);
-            
+
             if (result.processed) {
                 totalProcessed++;
             }
-            
+
             if (result.isAlert) {
                 whaleTransactions.push(tx);
             }
-            
+
             if (result.isNewWhale) {
                 newWhales.push(tx.walletAddress);
             }
@@ -225,7 +270,7 @@ export class ProcessTransactionsUseCase
             // Update existing whale
             const whale = new Whale(existingWhale);
             whale.recordTransaction(tx.amountSol, tx.amountUsd);
-            
+
             if (balanceSol !== undefined && balanceUsd !== undefined) {
                 whale.updateBalance(balanceSol, balanceUsd);
             }
@@ -266,7 +311,7 @@ export class ProcessTransactionsUseCase
 
         try {
             const portfolio = await this.blockchainService.getWalletPortfolio(address);
-            
+
             this.walletBalanceCache.set(address, {
                 lastCheck: now,
                 solBalance: portfolio.solBalance,

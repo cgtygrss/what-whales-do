@@ -36,7 +36,7 @@ export class Container {
     private services: Map<string, unknown> = new Map();
     private initialized: boolean = false;
 
-    private constructor() {}
+    private constructor() { }
 
     static getInstance(): Container {
         if (!Container.instance) {

@@ -16,6 +16,7 @@ import {
     ITelegramService,
     ITransactionRepository,
     ISubscriptionRepository,
+    IWhaleRepository,
     ITweetGenerator,
     IEventBus,
 } from './core/interfaces';
@@ -51,30 +52,41 @@ async function bootstrap(): Promise<void> {
         const eventBus = container.resolve<IEventBus>('eventBus');
         const processTransactionsUseCase = container.resolve<ProcessTransactionsUseCase>('processTransactionsUseCase');
         const postAlertUseCase = container.resolve<PostAlertUseCase>('postAlertUseCase');
+        const subscriptionRepository = container.resolve<ISubscriptionRepository>('subscriptionRepository');
+        const whaleRepository = container.resolve<IWhaleRepository>('whaleRepository');
 
-        // Create application service
+        // Create application service (with subscriber & whale awareness)
         application = new ApplicationService(
             twitterService,
             telegramService,
             processTransactionsUseCase,
             postAlertUseCase,
             eventBus,
-            config
+            config,
+            subscriptionRepository,
+            whaleRepository
         );
 
         // Set up Telegram command handlers if enabled
         if (config.telegram.enabled) {
             const telegram = telegramService as TelegramService;
             const bot = telegram.getBot();
-            
+
             if (bot) {
                 const commandHandler = new TelegramCommandHandler(
                     bot,
                     container.resolve<ITransactionRepository>('transactionRepository'),
-                    container.resolve<ISubscriptionRepository>('subscriptionRepository'),
+                    subscriptionRepository,
                     container.resolve<ITweetGenerator>('tweetGenerator'),
                     twitterService
                 );
+
+                // Wire up subscription change callback so ApplicationService
+                // refreshes its subscriber cache immediately
+                commandHandler.setOnSubscriptionChange(() => {
+                    application?.invalidateSubscriberCache();
+                });
+
                 commandHandler.register();
             }
         }

@@ -1,6 +1,7 @@
 /**
  * Webhook Processor
  * Processes incoming Helius webhook payloads and converts them to ParsedTransactionDTO
+ * Includes production-grade filtering to reduce credit consumption
  */
 
 import { LAMPORTS_PER_SOL } from '@solana/web3.js';
@@ -21,16 +22,39 @@ const TOKEN_METADATA: Record<string, { symbol: string; name: string; decimals: n
 export interface WebhookProcessorConfig {
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
+    minProcessSol: number;
     solPrice?: number;
 }
+
+/** Tracks filtering efficiency metrics */
+interface FilterMetrics {
+    totalReceived: number;
+    droppedNonSwap: number;
+    droppedFailed: number;
+    droppedBelowThreshold: number;
+    processed: number;
+    lastLogTime: number;
+}
+
+// Log metrics every 5 minutes
+const METRICS_LOG_INTERVAL_MS = 5 * 60 * 1000;
 
 export class WebhookProcessor {
     private config: WebhookProcessorConfig;
     private solPrice: number;
+    private metrics: FilterMetrics = {
+        totalReceived: 0,
+        droppedNonSwap: 0,
+        droppedFailed: 0,
+        droppedBelowThreshold: 0,
+        processed: 0,
+        lastLogTime: Date.now(),
+    };
 
     constructor(config: WebhookProcessorConfig) {
         this.config = config;
         this.solPrice = config.solPrice || DEFAULT_SOL_PRICE;
+        logger.info(`📊 WebhookProcessor initialized — min process threshold: ${config.minProcessSol} SOL (~$${config.minProcessSol * this.solPrice})`);
     }
 
     /**
@@ -46,16 +70,22 @@ export class WebhookProcessor {
     processWebhookPayloads(payloads: HeliusWebhookPayload[]): ParsedTransactionDTO[] {
         const transactions: ParsedTransactionDTO[] = [];
 
+        this.metrics.totalReceived += payloads.length;
+
         for (const payload of payloads) {
             try {
                 const parsed = this.parseWebhookPayload(payload);
                 if (parsed) {
                     transactions.push(parsed);
+                    this.metrics.processed++;
                 }
             } catch (error) {
                 logger.error(`Error parsing webhook payload ${payload.signature}:`, error);
             }
         }
+
+        // Periodically log filter efficiency
+        this.logMetricsIfDue();
 
         return transactions;
     }
@@ -64,15 +94,21 @@ export class WebhookProcessor {
      * Parse a single webhook payload into ParsedTransactionDTO
      */
     private parseWebhookPayload(payload: HeliusWebhookPayload): ParsedTransactionDTO | null {
-        // Only process SWAP transactions
+        // EARLY EXIT 1: Skip non-SWAP transactions immediately
         if (payload.type !== 'SWAP') {
-            logger.debug(`Skipping non-swap transaction: ${payload.type}`);
+            this.metrics.droppedNonSwap++;
+            return null;
+        }
+
+        // EARLY EXIT 2: Skip failed/reverted transactions
+        if ((payload as any).transactionError) {
+            this.metrics.droppedFailed++;
             return null;
         }
 
         const swap = payload.events?.swap;
         if (!swap) {
-            logger.debug(`No swap event found in transaction: ${payload.signature}`);
+            this.metrics.droppedNonSwap++;
             return null;
         }
 
@@ -92,7 +128,7 @@ export class WebhookProcessor {
             const solAmount = parseInt(swap.nativeInput.amount) / LAMPORTS_PER_SOL;
             amountSol = solAmount;
             transactionType = 'SELL'; // Spending SOL = buying token
-            
+
             fromToken = {
                 mint: 'So11111111111111111111111111111111111111112',
                 symbol: 'SOL',
@@ -106,7 +142,7 @@ export class WebhookProcessor {
             const solAmount = parseInt(swap.nativeOutput.amount) / LAMPORTS_PER_SOL;
             amountSol = Math.max(amountSol, solAmount);
             transactionType = 'BUY'; // Receiving SOL = selling token
-            
+
             toToken = {
                 mint: 'So11111111111111111111111111111111111111112',
                 symbol: 'SOL',
@@ -116,12 +152,19 @@ export class WebhookProcessor {
             };
         }
 
+        // EARLY EXIT 3: Drop transactions below the minimum SOL threshold
+        // This is the main credit-saving filter — skip before expensive token lookups
+        if (amountSol < this.config.minProcessSol) {
+            this.metrics.droppedBelowThreshold++;
+            return null;
+        }
+
         // Process token inputs
         if (swap.tokenInputs && swap.tokenInputs.length > 0) {
             const input = swap.tokenInputs[0];
             const amount = parseInt(input.rawTokenAmount.tokenAmount) / Math.pow(10, input.rawTokenAmount.decimals);
             const metadata = TOKEN_METADATA[input.mint];
-            
+
             fromToken = fromToken || {
                 mint: input.mint,
                 symbol: metadata?.symbol,
@@ -144,7 +187,7 @@ export class WebhookProcessor {
             const output = swap.tokenOutputs[0];
             const amount = parseInt(output.rawTokenAmount.tokenAmount) / Math.pow(10, output.rawTokenAmount.decimals);
             const metadata = TOKEN_METADATA[output.mint];
-            
+
             toToken = toToken || {
                 mint: output.mint,
                 symbol: metadata?.symbol,
@@ -165,17 +208,11 @@ export class WebhookProcessor {
         // Calculate USD value
         const amountUsd = amountSol * this.solPrice;
 
-        // Skip if below minimum threshold for DB save
-        if (amountSol < 1) {
-            logger.debug(`Skipping small transaction: ${amountSol} SOL`);
-            return null;
-        }
-
         // Determine alert type
         let alertType: 'WHALE' | 'HIGH_VALUE' | undefined;
         if (amountSol >= this.config.whaleThresholdSol || amountUsd >= this.config.whaleThresholdUsd) {
             alertType = 'WHALE';
-        } else if (amountUsd >= 50000) { // High value but not whale
+        } else if (amountUsd >= 5000) { // High value but not whale
             alertType = 'HIGH_VALUE';
         }
 
@@ -218,7 +255,46 @@ export class WebhookProcessor {
      * Check if a transaction is a whale transaction
      */
     isWhaleTransaction(tx: ParsedTransactionDTO): boolean {
-        return tx.amountSol >= this.config.whaleThresholdSol || 
-               tx.amountUsd >= this.config.whaleThresholdUsd;
+        return tx.amountSol >= this.config.whaleThresholdSol ||
+            tx.amountUsd >= this.config.whaleThresholdUsd;
+    }
+
+    /**
+     * Get current filter metrics
+     */
+    getMetrics(): FilterMetrics {
+        return { ...this.metrics };
+    }
+
+    /**
+     * Log metrics periodically to monitor filter efficiency
+     */
+    private logMetricsIfDue(): void {
+        const now = Date.now();
+        if (now - this.metrics.lastLogTime < METRICS_LOG_INTERVAL_MS) {
+            return;
+        }
+
+        const { totalReceived, droppedNonSwap, droppedFailed, droppedBelowThreshold, processed } = this.metrics;
+        const totalDropped = droppedNonSwap + droppedFailed + droppedBelowThreshold;
+        const filterRate = totalReceived > 0 ? ((totalDropped / totalReceived) * 100).toFixed(1) : '0';
+
+        logger.info(`📊 Webhook Filter Metrics (last ${Math.round(METRICS_LOG_INTERVAL_MS / 60000)}min):`);
+        logger.info(`   Total received: ${totalReceived}`);
+        logger.info(`   Dropped (non-swap): ${droppedNonSwap}`);
+        logger.info(`   Dropped (failed tx): ${droppedFailed}`);
+        logger.info(`   Dropped (below ${this.config.minProcessSol} SOL): ${droppedBelowThreshold}`);
+        logger.info(`   Processed: ${processed}`);
+        logger.info(`   Filter rate: ${filterRate}% filtered out`);
+
+        // Reset counters
+        this.metrics = {
+            totalReceived: 0,
+            droppedNonSwap: 0,
+            droppedFailed: 0,
+            droppedBelowThreshold: 0,
+            processed: 0,
+            lastLogTime: now,
+        };
     }
 }

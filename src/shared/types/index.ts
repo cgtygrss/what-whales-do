@@ -147,6 +147,7 @@ export interface WebhookConfig {
     path: string;
     publicUrl: string;
     secret?: string;
+    minProcessSol: number;
 }
 
 export interface AppConfig {
@@ -174,7 +175,7 @@ export interface AppConfig {
 // Result Types (for error handling)
 // ============================================
 
-export type Result<T, E = Error> = 
+export type Result<T, E = Error> =
     | { success: true; data: T }
     | { success: false; error: E };
 

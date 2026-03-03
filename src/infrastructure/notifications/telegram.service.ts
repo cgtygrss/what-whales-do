@@ -138,18 +138,26 @@ export class TelegramService implements ITelegramService {
                 ]
             };
 
-            // Send to default chat
-            const result = await this.sendMessage(this.defaultChatId, content.text, {
-                parseMode: 'Markdown',
-                replyMarkup: keyboard,
-            });
+            // Broadcast to all active subscribers (DMs and group chats)
+            const subscribers = await this.subscriptionRepository.findAllActive();
 
-            if (!result.success) {
-                return err(result.error);
+            if (subscribers.length === 0) {
+                logger.debug('No active subscribers, skipping whale alert');
+                return ok(undefined);
             }
 
-            // Send to all subscribers
-            await this.broadcastToSubscribers(content.text);
+            let sent = 0;
+            for (const sub of subscribers) {
+                const result = await this.sendMessage(sub.chatId, content.text, {
+                    parseMode: 'Markdown',
+                    replyMarkup: keyboard,
+                });
+                if (result.success) {
+                    sent++;
+                }
+            }
+
+            logger.info(`📣 Whale alert sent to ${sent}/${subscribers.length} subscriber(s)`);
 
             return ok(undefined);
         } catch (error) {
