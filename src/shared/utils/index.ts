@@ -7,13 +7,19 @@
  */
 export function formatNumber(num: number): string {
     if (num >= 1_000_000_000) {
-        return `${(num / 1_000_000_000).toFixed(2)}B`;
+        const val = num / 1_000_000_000;
+        return val % 1 === 0 ? `${val}B` : `${val.toFixed(2)}B`;
     }
     if (num >= 1_000_000) {
-        return `${(num / 1_000_000).toFixed(2)}M`;
+        const val = num / 1_000_000;
+        return val % 1 === 0 ? `${val}M` : `${val.toFixed(2)}M`;
+    }
+    if (num >= 10_000) {
+        const val = num / 1_000;
+        return val % 1 === 0 ? `${val}K` : `${val.toFixed(1)}K`;
     }
     if (num >= 1_000) {
-        return `${(num / 1_000).toFixed(2)}K`;
+        return num.toLocaleString('en-US', { maximumFractionDigits: 0 });
     }
     return num.toFixed(2);
 }
@@ -22,14 +28,20 @@ export function formatNumber(num: number): string {
  * Format USD amount with dollar sign and proper formatting
  */
 export function formatUsd(amount: number): string {
-    return `$${formatNumber(amount)}`;
+    if (amount >= 10_000) {
+        return `$${formatNumber(amount)}`;
+    }
+    return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 /**
  * Format SOL amount
  */
 export function formatSol(amount: number): string {
-    return `${formatNumber(amount)} SOL`;
+    if (amount >= 1_000) {
+        return `${amount.toLocaleString('en-US', { maximumFractionDigits: 1 })} SOL`;
+    }
+    return `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} SOL`;
 }
 
 /**

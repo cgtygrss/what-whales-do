@@ -6,7 +6,6 @@
 import Bottleneck from 'bottleneck';
 import TelegramBot from 'node-telegram-bot-api';
 import { ITelegramService, ISubscriptionRepository, TelegramMessageOptions } from '../../core/interfaces';
-import { ITweetGenerator } from '../../core/interfaces';
 import {
     ParsedTransactionDTO,
     Result,
@@ -16,13 +15,77 @@ import {
 } from '../../shared/types';
 import { TelegramApiError } from '../../shared/errors';
 import logger from '../../shared/utils/logger';
-import { getSolscanTxUrl } from '../../shared/utils';
+import {
+    getSolscanTxUrl,
+    formatUsd,
+    formatSol,
+    truncateAddress,
+} from '../../shared/utils';
 
 /**
- * Escape Markdown special characters for Telegram
+ * Escape HTML special characters for Telegram HTML parse mode
  */
-function escapeMarkdown(text: string): string {
-    return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, '\\$1');
+function escapeHtml(text: string): string {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+/**
+ * Format a Telegram alert message using HTML.
+ * Visual style varies by alert tier (WHALE / HIGH_VALUE) and tx type (BUY / SELL / SWAP).
+ */
+function formatTelegramAlert(tx: ParsedTransactionDTO): string {
+    const sol = formatSol(tx.amountSol);
+    const usd = formatUsd(tx.amountUsd);
+    const wallet = truncateAddress(tx.walletAddress);
+    const isWhale = tx.alertType === 'WHALE';
+
+    // ── Header — distinct per tier ───────────────────────────
+    const header = isWhale
+        ? '🐋🐋🐋  <b>W H A L E   A L E R T</b>  🐋🐋🐋'
+        : '⚡  <b>Large Transaction Detected</b>';
+
+    // ── Action line — distinct per tx type ───────────────────
+    let actionLine: string;
+    switch (tx.type) {
+        case 'BUY':
+            actionLine = `🟢 <b>BUY</b>   ${sol}  →  ${usd}`;
+            break;
+        case 'SELL':
+            actionLine = `🔴 <b>SELL</b>   ${sol}  →  ${usd}`;
+            break;
+        case 'SWAP':
+        default:
+            actionLine = `🔄 <b>SWAP</b>   ${sol}  →  ${usd}`;
+            break;
+    }
+
+    // ── Token pair ───────────────────────────────────────────
+    let tokenLine = '';
+    if (tx.fromToken && tx.toToken) {
+        const from = escapeHtml(tx.fromToken.symbol || truncateAddress(tx.fromToken.mint));
+        const to = escapeHtml(tx.toToken.symbol || truncateAddress(tx.toToken.mint));
+        tokenLine = `🔀  ${from}  ➜  ${to}`;
+    } else if (tx.tokenSymbol) {
+        tokenLine = `🪙  ${escapeHtml(tx.tokenSymbol)}`;
+    }
+
+    // ── Assemble ─────────────────────────────────────────────
+    const lines: string[] = [
+        header,
+        '',
+        actionLine,
+    ];
+
+    if (tokenLine) {
+        lines.push(tokenLine);
+    }
+
+    lines.push('', `👛  <code>${escapeHtml(wallet)}</code>`);
+
+    return lines.join('\n');
 }
 
 export interface TelegramServiceConfig extends TelegramConfig {
@@ -43,8 +106,7 @@ export class TelegramService implements ITelegramService {
 
     constructor(
         config: TelegramServiceConfig,
-        private readonly subscriptionRepository: ISubscriptionRepository,
-        private readonly tweetGenerator: ITweetGenerator
+        private readonly subscriptionRepository: ISubscriptionRepository
     ) {
         this.enabled = config.enabled;
         this.dryRun = config.dryRun ?? false;
@@ -172,11 +234,9 @@ export class TelegramService implements ITelegramService {
 
     async sendWhaleAlert(transaction: ParsedTransactionDTO): Promise<Result<void>> {
         try {
-            // Generate content using tweet generator
-            const content = this.tweetGenerator.generateTweet(transaction);
-            const safeText = escapeMarkdown(content.text);
+            const text = formatTelegramAlert(transaction);
 
-            // Create inline keyboard
+            // Create inline keyboard with Solscan link
             const keyboard = {
                 inline_keyboard: [
                     [
@@ -185,18 +245,18 @@ export class TelegramService implements ITelegramService {
                 ]
             };
 
-            // Broadcast to all active subscribers (DMs and group chats)
+            // Broadcast to all active subscribers
             const subscribers = await this.subscriptionRepository.findAllActive();
 
             if (subscribers.length === 0) {
-                logger.debug('No active subscribers, skipping whale alert');
+                logger.debug('No active subscribers, skipping alert');
                 return ok(undefined);
             }
 
             let sent = 0;
             for (const sub of subscribers) {
-                const result = await this.sendMessage(sub.chatId, safeText, {
-                    parseMode: 'Markdown',
+                const result = await this.sendMessage(sub.chatId, text, {
+                    parseMode: 'HTML',
                     replyMarkup: keyboard,
                 });
                 if (result.success) {
@@ -204,11 +264,11 @@ export class TelegramService implements ITelegramService {
                 }
             }
 
-            logger.info(`📣 Whale alert sent to ${sent}/${subscribers.length} subscriber(s)`);
+            logger.info(`📣 Alert sent to ${sent}/${subscribers.length} subscriber(s)`);
 
             return ok(undefined);
         } catch (error) {
-            logger.error('Failed to send whale alert:', error);
+            logger.error('Failed to send alert:', error);
             return err(
                 error instanceof Error
                     ? error

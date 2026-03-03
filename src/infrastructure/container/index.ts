@@ -94,8 +94,7 @@ export class Container {
                     ...config.telegram,
                     dryRun: config.dryRun,
                 },
-                this.resolve<ISubscriptionRepository>('subscriptionRepository'),
-                this.resolve<ITweetGenerator>('tweetGenerator')
+                this.resolve<ISubscriptionRepository>('subscriptionRepository')
             )
         );
 
