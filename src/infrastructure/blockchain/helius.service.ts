@@ -98,7 +98,7 @@ export class HeliusService implements IBlockchainService {
                 const data = await res.json() as { solana?: { usd?: number } };
                 if (!data.solana?.usd) throw new Error('Invalid CoinGecko response');
                 return data.solana.usd;
-            }, 3, 2000);
+            }, 2, 10000);
 
             this.updateSolPrice(price);
         } catch (error) {
@@ -110,7 +110,9 @@ export class HeliusService implements IBlockchainService {
      * Start periodic SOL price updates
      */
     private startSolPriceUpdates(): void {
-        this.fetchSolPrice();
+        // Delay initial fetch by 30s to avoid competing with WebhookProcessor
+        // for CoinGecko free-tier rate limit (30 req/min)
+        setTimeout(() => this.fetchSolPrice(), 30_000);
         this.solPriceUpdateTimer = setInterval(() => {
             this.fetchSolPrice();
         }, SOL_PRICE_UPDATE_INTERVAL_MS);

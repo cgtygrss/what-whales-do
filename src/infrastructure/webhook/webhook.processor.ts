@@ -85,7 +85,7 @@ export class WebhookProcessor {
                 const data = await res.json() as { solana?: { usd?: number } };
                 if (!data.solana?.usd) throw new Error('Invalid CoinGecko response');
                 return data.solana.usd;
-            }, 3, 2000);
+            }, 2, 10000);
 
             const oldPrice = this.solPrice;
             this.updateSolPrice(price);
