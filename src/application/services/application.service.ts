@@ -33,9 +33,14 @@ import logger from '../../shared/utils/logger';
 
 export class ApplicationService {
     private isRunning: boolean = false;
+    private isReady: boolean = false;
     private webhookServer: WebhookServer | null = null;
     private webhookManager: WebhookManager | null = null;
     private webhookProcessor: WebhookProcessor | null = null;
+    private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+    // Buffer incoming webhooks while the app is still initializing
+    private pendingPayloads: HeliusWebhookPayload[][] = [];
 
     // Subscriber cache — avoids DB query on every webhook event
     private subscriberCount: number = 0;
@@ -92,8 +97,80 @@ export class ApplicationService {
 
     // ─── Lifecycle ───────────────────────────────────────────────────
 
+    /**
+     * Start the HTTP server immediately so Render/Helius can reach us.
+     * Call this BEFORE database, Telegram, or any other slow init.
+     */
+    async startHttpServerEarly(): Promise<void> {
+        logger.info('📡 Starting webhook server early (before full init)...');
+
+        this.webhookProcessor = new WebhookProcessor({
+            whaleThresholdSol: this.config.whaleThresholdSol,
+            whaleThresholdUsd: this.config.whaleThresholdUsd,
+            minProcessSol: this.config.webhook.minProcessSol,
+            highValueThresholdUsd: this.config.dbSaveThresholdUsd,
+        });
+
+        this.webhookServer = new WebhookServer({
+            port: this.config.webhook.port,
+            path: this.config.webhook.path,
+            secret: this.config.webhook.secret,
+        });
+
+        // Register handler that buffers payloads until the app is fully ready
+        this.webhookServer.onWebhook(async (payloads: HeliusWebhookPayload[]) => {
+            if (this.isReady) {
+                await this.handleWebhookPayloads(payloads);
+            } else {
+                // Buffer during startup — process once DB + services are ready
+                logger.info(`📦 Buffering ${payloads.length} webhook payload(s) during startup...`);
+                this.pendingPayloads.push(payloads);
+            }
+        });
+
+        await this.webhookServer.start();
+        logger.info('✅ HTTP server is up — Helius can reach us now');
+
+        // Start keep-alive self-ping (prevents Render from sleeping)
+        this.startKeepAlive();
+    }
+
+    /**
+     * Adopt the HTTP server, webhook processor, buffered payloads,
+     * and keep-alive timer from an early-started ApplicationService instance.
+     * This lets the real (fully-initialized) service take over without
+     * restarting the HTTP server.
+     */
+    adoptHttpServer(early: ApplicationService): void {
+        this.webhookServer = early.webhookServer;
+        this.webhookProcessor = early.webhookProcessor;
+        this.keepAliveTimer = early.keepAliveTimer;
+        this.pendingPayloads = early.pendingPayloads;
+
+        // Re-register the webhook handler on the existing server
+        // so new payloads route to THIS (fully-initialized) instance
+        if (this.webhookServer) {
+            this.webhookServer.onWebhook(async (payloads: HeliusWebhookPayload[]) => {
+                if (this.isReady) {
+                    await this.handleWebhookPayloads(payloads);
+                } else {
+                    logger.info(`📦 Buffering ${payloads.length} webhook payload(s) during startup...`);
+                    this.pendingPayloads.push(payloads);
+                }
+            });
+        }
+
+        // Prevent the early instance from stopping resources it no longer owns
+        early.webhookServer = null;
+        early.webhookProcessor = null;
+        early.keepAliveTimer = null;
+        early.pendingPayloads = [];
+
+        logger.info('✅ Adopted HTTP server from early bootstrap');
+    }
+
     async start(): Promise<void> {
-        logger.info('🐋 Starting Whale Tracker Bot...');
+        logger.info('🐋 Starting Whale Tracker Bot (full init)...');
         this.logConfiguration();
 
         if (!this.config.webhook.publicUrl) {
@@ -124,8 +201,20 @@ export class ApplicationService {
             // Cache initial subscriber count
             await this.refreshSubscriberCount();
 
-            // Start the webhook server + register Helius webhook
-            await this.startWebhookServer();
+            // Register Helius webhook (server is already listening)
+            await this.registerHeliusWebhook();
+
+            // Mark app as fully ready
+            this.isReady = true;
+
+            // Drain any webhooks that arrived during startup
+            if (this.pendingPayloads.length > 0) {
+                logger.info(`📦 Draining ${this.pendingPayloads.length} buffered webhook batch(es)...`);
+                for (const batch of this.pendingPayloads) {
+                    await this.handleWebhookPayloads(batch);
+                }
+                this.pendingPayloads = [];
+            }
 
             logger.info('✅ Bot started successfully!');
             logger.info(`📊 Active subscribers: ${this.subscriberCount}`);
@@ -152,6 +241,9 @@ export class ApplicationService {
             this.webhookProcessor.stopSolPriceUpdates();
         }
 
+        // Stop keep-alive pinger
+        this.stopKeepAlive();
+
         await this.telegramService.stop();
 
         this.logFinalStats();
@@ -173,27 +265,12 @@ export class ApplicationService {
 
     // ─── Webhook Setup ───────────────────────────────────────────────
 
-    private async startWebhookServer(): Promise<void> {
-        logger.info('📡 Starting webhook server...');
-
-        this.webhookProcessor = new WebhookProcessor({
-            whaleThresholdSol: this.config.whaleThresholdSol,
-            whaleThresholdUsd: this.config.whaleThresholdUsd,
-            minProcessSol: this.config.webhook.minProcessSol,
-            highValueThresholdUsd: this.config.dbSaveThresholdUsd,
-        });
-
-        this.webhookServer = new WebhookServer({
-            port: this.config.webhook.port,
-            path: this.config.webhook.path,
-            secret: this.config.webhook.secret,
-        });
-
-        this.webhookServer.onWebhook(async (payloads: HeliusWebhookPayload[]) => {
-            await this.handleWebhookPayloads(payloads);
-        });
-
-        await this.webhookServer.start();
+    /**
+     * Register the Helius webhook. The HTTP server is already listening
+     * (started earlier via startHttpServerEarly).
+     */
+    private async registerHeliusWebhook(): Promise<void> {
+        logger.info('📡 Registering Helius webhook...');
 
         this.webhookManager = new WebhookManager({
             apiKey: this.config.heliusApiKey,
@@ -228,6 +305,38 @@ export class ApplicationService {
         );
 
         logger.info('🎯 Listening for webhook events...');
+    }
+
+    // ─── Keep-Alive ──────────────────────────────────────────────────
+
+    /**
+     * Self-ping the /health endpoint every 10 minutes to prevent
+     * Render (and similar PaaS) from spinning down the service.
+     */
+    private startKeepAlive(): void {
+        const publicUrl = this.config.webhook.publicUrl;
+        if (!publicUrl) return;
+
+        const KEEP_ALIVE_INTERVAL = 10 * 60 * 1000; // 10 minutes
+        const healthUrl = `${publicUrl}/health`;
+
+        this.keepAliveTimer = setInterval(async () => {
+            try {
+                const res = await fetch(healthUrl);
+                logger.debug(`Keep-alive ping: ${res.status}`);
+            } catch (error) {
+                logger.debug('Keep-alive ping failed (non-fatal):', error);
+            }
+        }, KEEP_ALIVE_INTERVAL);
+
+        logger.info(`🏓 Keep-alive pinger started (every ${KEEP_ALIVE_INTERVAL / 60000}min → ${healthUrl})`);
+    }
+
+    private stopKeepAlive(): void {
+        if (this.keepAliveTimer) {
+            clearInterval(this.keepAliveTimer);
+            this.keepAliveTimer = null;
+        }
     }
 
     // ─── Whale Address Management ────────────────────────────────────

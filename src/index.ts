@@ -38,13 +38,30 @@ async function bootstrap(): Promise<void> {
         // Load configuration
         const config = loadConfig();
 
-        // Connect to database
+        // ─── STEP 1: Start HTTP server IMMEDIATELY ───────────────────
+        // This must happen first so Render binds the port and Helius
+        // webhook requests get a fast 200 response even during cold-start.
+        // Incoming webhooks are buffered until the app is fully ready.
+        const earlyApp = new ApplicationService(
+            // Placeholder services — will be replaced after DI container init
+            null as any,
+            { start: async () => {}, stop: async () => {}, sendMessage: async () => ({ success: true, data: '' }), sendWhaleAlert: async () => ({ success: true, data: undefined }), broadcastToSubscribers: async () => ({ success: true, data: 0 }), verifyBot: async () => false, isReady: () => false, getBot: () => null } as any,
+            null as any,
+            null as any,
+            { publish: () => {}, subscribe: () => {}, unsubscribe: () => {} } as any,
+            config,
+            { findAllActive: async () => [] } as any,
+            { findAll: async () => [] } as any
+        );
+        await earlyApp.startHttpServerEarly();
+
+        // ─── STEP 2: Connect to database ─────────────────────────────
         await connectDatabase({
             uri: config.mongoUri,
             dbName: 'what-whales-do',
         });
 
-        // Initialize dependency container
+        // ─── STEP 3: Initialize DI container and real services ───────
         container.initialize(config);
 
         // Get services from container
@@ -56,7 +73,7 @@ async function bootstrap(): Promise<void> {
         const subscriptionRepository = container.resolve<ISubscriptionRepository>('subscriptionRepository');
         const whaleRepository = container.resolve<IWhaleRepository>('whaleRepository');
 
-        // Create application service (with subscriber & whale awareness)
+        // Create the real application service, inheriting the early server
         application = new ApplicationService(
             twitterService,
             telegramService,
@@ -67,6 +84,9 @@ async function bootstrap(): Promise<void> {
             subscriptionRepository,
             whaleRepository
         );
+
+        // Transfer the already-running HTTP server + buffered payloads
+        application.adoptHttpServer(earlyApp);
 
         // Set up Telegram command handlers if enabled
         if (config.telegram.enabled) {
