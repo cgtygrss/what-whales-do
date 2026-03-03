@@ -184,11 +184,11 @@ export class WebhookProcessor {
         let primaryTokenName: string | undefined;
         let primaryTokenAmount: number | undefined;
 
-        // Check for native SOL input/output
+        // Check for native SOL input/output (SOL-centric perspective)
         if (swap.nativeInput) {
             const solAmount = Number(swap.nativeInput.amount) / LAMPORTS_PER_SOL;
             amountSol = solAmount;
-            transactionType = 'BUY'; // Spending SOL = buying token
+            transactionType = 'SELL'; // SOL leaving wallet = selling SOL
 
             fromToken = {
                 mint: 'So11111111111111111111111111111111111111112',
@@ -202,7 +202,7 @@ export class WebhookProcessor {
         if (swap.nativeOutput) {
             const solAmount = Number(swap.nativeOutput.amount) / LAMPORTS_PER_SOL;
             amountSol = Math.max(amountSol, solAmount);
-            transactionType = 'SELL'; // Receiving SOL = selling token
+            transactionType = 'BUY'; // SOL entering wallet = buying SOL
 
             toToken = {
                 mint: 'So11111111111111111111111111111111111111112',
