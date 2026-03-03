@@ -130,7 +130,7 @@ export class TelegramCommandHandler {
             const whaleTxs = (await this.transactionRepository.getWhaleTransactions(since)).slice(0, count);
 
             if (whaleTxs.length === 0) {
-                this.bot.sendMessage(msg.chat.id, 'No recent whale transactions found.');
+                this.bot.sendMessage(msg.chat.id, 'No recent large transactions found.');
                 return;
             }
 
@@ -252,7 +252,7 @@ export class TelegramCommandHandler {
                     { text: '📈 Stats', callback_data: 'menu_stats' },
                 ],
                 [
-                    { text: '🐋 Recent Whales', callback_data: 'menu_recent' },
+                    { text: '� Recent Large Txns', callback_data: 'menu_recent' },
                 ],
                 [
                     isSubscribed
@@ -337,7 +337,7 @@ export class TelegramCommandHandler {
         const whaleTxs = (await this.transactionRepository.getWhaleTransactions(since)).slice(0, 5);
 
         if (whaleTxs.length === 0) {
-            await this.bot.sendMessage(chatId, 'No recent whale transactions found.');
+            await this.bot.sendMessage(chatId, 'No recent large transactions found.');
             await this.bot.answerCallbackQuery(queryId);
             return;
         }

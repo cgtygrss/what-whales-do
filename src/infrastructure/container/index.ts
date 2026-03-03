@@ -4,10 +4,8 @@
  */
 
 import {
-    IWhaleRepository,
     ITransactionRepository,
     ISubscriptionRepository,
-    IBlockchainService,
     ITwitterService,
     ITelegramService,
     ITweetGenerator,
@@ -18,7 +16,6 @@ import { PostAlertUseCase } from '../../core/use-cases';
 import { AppConfig } from '../../shared/types';
 
 // Infrastructure imports
-import { MongoWhaleRepository } from '../database/repositories/whale.repository';
 import { MongoTransactionRepository } from '../database/repositories/transaction.repository';
 import { MongoSubscriptionRepository } from '../database/repositories/subscription.repository';
 import { HeliusService } from '../blockchain/helius.service';
@@ -65,7 +62,6 @@ export class Container {
         this.register('eventBus', eventBus);
 
         // Register repositories
-        this.register('whaleRepository', new MongoWhaleRepository());
         this.register('transactionRepository', new MongoTransactionRepository());
         this.register('subscriptionRepository', new MongoSubscriptionRepository());
 
@@ -107,9 +103,7 @@ export class Container {
         this.register(
             'processTransactionsUseCase',
             new ProcessTransactionsUseCase(
-                this.resolve<IWhaleRepository>('whaleRepository'),
                 this.resolve<ITransactionRepository>('transactionRepository'),
-                this.resolve<IBlockchainService>('blockchainService'),
                 eventBus,
                 config
             )

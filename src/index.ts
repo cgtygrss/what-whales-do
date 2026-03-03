@@ -16,7 +16,6 @@ import {
     ITelegramService,
     ITransactionRepository,
     ISubscriptionRepository,
-    IWhaleRepository,
     ITweetGenerator,
     IEventBus,
 } from './core/interfaces';
@@ -50,8 +49,7 @@ async function bootstrap(): Promise<void> {
             null as any,
             { publish: () => {}, subscribe: () => {}, unsubscribe: () => {} } as any,
             config,
-            { findAllActive: async () => [] } as any,
-            { findAll: async () => [] } as any
+            { findAllActive: async () => [] } as any
         );
         await earlyApp.startHttpServerEarly();
 
@@ -71,7 +69,6 @@ async function bootstrap(): Promise<void> {
         const processTransactionsUseCase = container.resolve<ProcessTransactionsUseCase>('processTransactionsUseCase');
         const postAlertUseCase = container.resolve<PostAlertUseCase>('postAlertUseCase');
         const subscriptionRepository = container.resolve<ISubscriptionRepository>('subscriptionRepository');
-        const whaleRepository = container.resolve<IWhaleRepository>('whaleRepository');
 
         // Create the real application service, inheriting the early server
         application = new ApplicationService(
@@ -81,8 +78,7 @@ async function bootstrap(): Promise<void> {
             postAlertUseCase,
             eventBus,
             config,
-            subscriptionRepository,
-            whaleRepository
+            subscriptionRepository
         );
 
         // Transfer the already-running HTTP server + buffered payloads

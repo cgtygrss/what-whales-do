@@ -159,11 +159,7 @@ export interface AppConfig {
     webhook: WebhookConfig;
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
-    whaleMinBalanceSol: number;
-    whaleMinBalanceUsd: number;
-    whaleWalletsSol: string[];
     alertThresholdUsd: number;
-    whaleCheckThresholdUsd: number;
     dbSaveThresholdUsd: number;
     pollingIntervalMs: number;
     logLevel: string;

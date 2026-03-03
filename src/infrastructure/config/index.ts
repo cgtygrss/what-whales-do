@@ -85,16 +85,12 @@ export function loadConfig(): AppConfig {
             minProcessSol: getEnvVarNumber('WEBHOOK_MIN_PROCESS_SOL', 50),
         },
 
-        // Whale Detection
+        // Whale Detection (transaction-size based)
         whaleThresholdSol: getEnvVarNumber('WHALE_THRESHOLD_SOL', 500),
         whaleThresholdUsd: getEnvVarNumber('WHALE_THRESHOLD_USD', 100000),
-        whaleMinBalanceSol: getEnvVarNumber('WHALE_MIN_BALANCE_SOL', 1000),
-        whaleMinBalanceUsd: getEnvVarNumber('WHALE_MIN_BALANCE_USD', 200000),
-        whaleWalletsSol: getEnvVarArray('WHALE_WALLETS_SOL'),
 
         // Tiered Alerts
-        alertThresholdUsd: getEnvVarNumber('ALERT_THRESHOLD_USD', 50000),
-        whaleCheckThresholdUsd: getEnvVarNumber('WHALE_CHECK_THRESHOLD_USD', 100000),
+        alertThresholdUsd: getEnvVarNumber('ALERT_THRESHOLD_USD', 5000),
         dbSaveThresholdUsd: getEnvVarNumber('DB_SAVE_THRESHOLD_USD', 5000),
 
         // Bot Settings

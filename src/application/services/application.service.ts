@@ -2,21 +2,18 @@
  * Application Service
  * Orchestrates the bot lifecycle and coordinates between use cases.
  *
- * Credit-Saving Architecture:
- *  - Webhook server is always ready to receive (costs nothing).
- *  - Whale wallet addresses are loaded from DB + env and monitored
- *    instead of the entire Jupiter program (drastically fewer events).
- *  - When NO subscribers exist → transactions saved to DB only,
- *    no expensive RPC calls (getWalletPortfolio) → ZERO Helius credits.
- *  - When subscribers exist → full processing with whale detection
- *    and alerts pushed to subscriber chats.
+ * Architecture:
+ *  - Monitors ALL Jupiter swaps via Helius webhook.
+ *  - Filters transactions by USD value (default >= $5,000).
+ *  - When NO subscribers exist → transactions saved to DB only.
+ *  - When subscribers exist → full processing with alerts pushed
+ *    to subscriber chats.
  */
 
 import {
     ITwitterService,
     ITelegramService,
     ISubscriptionRepository,
-    IWhaleRepository,
     IEventBus,
 } from '../../core/interfaces';
 import { ProcessTransactionsUseCase, PostAlertUseCase } from '../../core/use-cases';
@@ -47,9 +44,6 @@ export class ApplicationService {
     private lastSubscriberCheck: number = 0;
     private readonly SUBSCRIBER_CHECK_INTERVAL = 60_000; // 60 seconds
 
-    // Track webhook mode
-    private webhookMode: 'whales' | 'jupiter' | 'none' = 'none';
-
     private stats: BotStatsDTO = {
         startedAt: new Date(),
         transactionsProcessed: 0,
@@ -66,8 +60,7 @@ export class ApplicationService {
         private readonly postAlertUseCase: PostAlertUseCase,
         private readonly eventBus: IEventBus,
         private readonly config: AppConfig,
-        private readonly subscriptionRepository: ISubscriptionRepository,
-        private readonly whaleRepository: IWhaleRepository
+        private readonly subscriptionRepository: ISubscriptionRepository
     ) {
         this.setupEventHandlers();
     }
@@ -278,29 +271,15 @@ export class ApplicationService {
             webhookSecret: this.config.webhook.secret,
         });
 
-        // Load whale wallet addresses from DB + env config
-        const whaleAddresses = await this.loadWhaleAddresses();
+        // Always monitor Jupiter program to catch ALL swaps
+        const registration = await this.webhookManager.ensureWebhookRegistered();
 
-        // Register webhook — prefer whale-wallets mode for credit efficiency
-        let registration;
-        if (whaleAddresses.length > 0) {
-            logger.info(`🐋 Registering whale-wallet webhook with ${whaleAddresses.length} address(es)`);
-            registration = await this.webhookManager.ensureWebhookRegistered('whales', whaleAddresses);
-            this.webhookMode = 'whales';
-        } else {
-            logger.info('⚠️ No whale wallets found — using Jupiter program monitoring (discovery mode)');
-            logger.info('   Set WHALE_WALLETS_SOL in .env or discover whales to switch to efficient mode.');
-            registration = await this.webhookManager.ensureWebhookRegistered('jupiter');
-            this.webhookMode = 'jupiter';
-        }
-
-        logger.info(`✅ Helius webhook registered: ${registration.webhookId} (mode: ${this.webhookMode})`);
+        logger.info(`✅ Helius webhook registered: ${registration.webhookId}`);
+        logger.info(`💰 Alerting on transactions >= $${this.config.alertThresholdUsd} USD`);
 
         this.eventBus.publish(
             new MonitoringStartedEvent({
-                programId: this.webhookMode === 'jupiter'
-                    ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
-                    : `${whaleAddresses.length} whale wallets`,
+                programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4',
             })
         );
 
@@ -336,51 +315,6 @@ export class ApplicationService {
         if (this.keepAliveTimer) {
             clearInterval(this.keepAliveTimer);
             this.keepAliveTimer = null;
-        }
-    }
-
-    // ─── Whale Address Management ────────────────────────────────────
-
-    /**
-     * Load whale addresses from both DB and env configuration.
-     */
-    private async loadWhaleAddresses(): Promise<string[]> {
-        const addresses = new Set<string>();
-
-        // 1. From env config
-        if (this.config.whaleWalletsSol && this.config.whaleWalletsSol.length > 0) {
-            for (const addr of this.config.whaleWalletsSol) {
-                addresses.add(addr);
-            }
-            logger.info(`  📋 Loaded ${this.config.whaleWalletsSol.length} whale address(es) from env`);
-        }
-
-        // 2. From database (tracked whales)
-        try {
-            const dbWhales = await this.whaleRepository.findAll(true); // only tracked
-            for (const whale of dbWhales) {
-                addresses.add(whale.address);
-            }
-            if (dbWhales.length > 0) {
-                logger.info(`  📋 Loaded ${dbWhales.length} whale address(es) from database`);
-            }
-        } catch (error) {
-            logger.warn('Failed to load whale addresses from DB:', error);
-        }
-
-        return Array.from(addresses);
-    }
-
-    /**
-     * Add newly discovered whale address to the webhook for future monitoring.
-     */
-    private async addWhaleToWebhook(address: string): Promise<void> {
-        if (!this.webhookManager || this.webhookMode !== 'whales') return;
-
-        try {
-            await this.webhookManager.addAddressesToWebhook([address]);
-        } catch (error) {
-            logger.warn(`Failed to add whale ${address} to webhook:`, error);
         }
     }
 
@@ -445,15 +379,6 @@ export class ApplicationService {
 
             this.stats.transactionsProcessed += result.totalProcessed;
             this.stats.whalesDetected += result.newWhales.length;
-
-            if (result.newWhales.length > 0) {
-                logger.info(`🐋 ${result.newWhales.length} new whale(s) detected!`);
-                for (const address of result.newWhales) {
-                    logger.info(`  → ${address}`);
-                    // Dynamically add new whale to webhook for future monitoring
-                    await this.addWhaleToWebhook(address);
-                }
-            }
         } catch (error) {
             this.stats.errors++;
             logger.error('Error processing webhook payloads:', error);
@@ -485,14 +410,13 @@ export class ApplicationService {
 
     private logConfiguration(): void {
         logger.info('Configuration:');
-        logger.info(`  - Whale threshold: ${this.config.whaleThresholdSol} SOL / \$${this.config.whaleThresholdUsd} USD`);
+        logger.info(`  - Alert threshold: \$${this.config.alertThresholdUsd} USD`);
         logger.info(`  - Min process SOL: ${this.config.webhook.minProcessSol} SOL`);
         logger.info(`  - DB save threshold: \$${this.config.dbSaveThresholdUsd} USD`);
         logger.info(`  - Webhook URL: ${this.config.webhook.publicUrl}${this.config.webhook.path}`);
         logger.info(`  - Twitter enabled: ${this.config.twitter.enabled}`);
         logger.info(`  - Telegram enabled: ${this.config.telegram.enabled}`);
         logger.info(`  - Dry run mode: ${this.config.dryRun}`);
-        logger.info(`  - Whale wallets (env): ${this.config.whaleWalletsSol.length}`);
     }
 
     private logFinalStats(): void {
@@ -506,7 +430,6 @@ export class ApplicationService {
         logger.info(`  - Tweets posted: ${this.stats.tweetsPosted}`);
         logger.info(`  - Telegram messages: ${this.stats.telegramMessagesSent}`);
         logger.info(`  - Errors: ${this.stats.errors}`);
-        logger.info(`  - Webhook mode: ${this.webhookMode}`);
     }
 
     // ─── Public Accessors ────────────────────────────────────────────
@@ -521,10 +444,6 @@ export class ApplicationService {
 
     getWebhookManager(): WebhookManager | null {
         return this.webhookManager;
-    }
-
-    getWebhookMode(): string {
-        return this.webhookMode;
     }
 
     getSubscriberCount(): number {

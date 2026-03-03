@@ -131,69 +131,7 @@ export class WebhookManager {
         }
     }
 
-    /**
-     * Register a webhook to monitor specific whale wallets
-     */
-    async registerWhaleWalletsWebhook(walletAddresses: string[]): Promise<WebhookRegistration> {
-        if (walletAddresses.length === 0) {
-            throw new Error('At least one wallet address is required');
-        }
 
-        try {
-            logger.info(`Registering webhook for ${walletAddresses.length} whale wallets...`);
-
-            const request: CreateWebhookRequest = {
-                webhookURL: this.webhookUrl,
-                accountAddresses: walletAddresses,
-                transactionTypes: ['SWAP', 'TRANSFER'] as HeliusTransactionType[],
-                webhookType: 'enhanced',
-                authHeader: this.webhookSecret,
-            };
-
-            const response = await this.heliusRequest<HeliusWebhook>(
-                'POST',
-                '/webhooks',
-                request
-            );
-
-            this.registeredWebhookId = response.webhookID;
-
-            const registration: WebhookRegistration = {
-                webhookId: response.webhookID,
-                webhookUrl: this.webhookUrl,
-                accountAddresses: walletAddresses,
-                transactionTypes: ['SWAP', 'TRANSFER'],
-                webhookType: 'enhanced',
-                authHeader: this.webhookSecret,
-            };
-
-            logger.info(`✅ Whale wallets webhook registered: ${response.webhookID}`);
-            return registration;
-        } catch (error) {
-            logger.error('Failed to register whale wallets webhook:', error);
-            throw error;
-        }
-    }
-
-    /**
-     * Update webhook addresses
-     */
-    async updateWebhookAddresses(webhookId: string, addresses: string[]): Promise<void> {
-        try {
-            logger.info(`Updating webhook ${webhookId} with ${addresses.length} addresses`);
-
-            await this.heliusRequest<HeliusWebhook>(
-                'PUT',
-                `/webhooks/${webhookId}`,
-                { accountAddresses: addresses }
-            );
-
-            logger.info(`✅ Updated webhook addresses`);
-        } catch (error) {
-            logger.error('Failed to update webhook addresses:', error);
-            throw error;
-        }
-    }
 
     /**
      * Get all registered webhooks
@@ -269,106 +207,19 @@ export class WebhookManager {
 
     /**
      * Ensure webhook is registered, create if not exists.
-     * Prefers whale-wallet mode when addresses are available (saves credits).
-     * Falls back to Jupiter program monitoring otherwise.
+     * Always monitors Jupiter program to catch all large swaps.
      */
-    async ensureWebhookRegistered(
-        type: 'jupiter' | 'whales',
-        whaleAddresses?: string[]
-    ): Promise<WebhookRegistration> {
+    async ensureWebhookRegistered(): Promise<WebhookRegistration> {
         // Check if webhook already exists for this URL
         const existing = await this.findWebhookByUrl(this.webhookUrl);
 
         if (existing) {
             logger.info(`Found existing webhook: ${existing.webhookId}`);
             this.registeredWebhookId = existing.webhookId;
-
-            // If we have whale addresses and the existing webhook is Jupiter,
-            // update it to use whale addresses instead (saves credits)
-            if (
-                type === 'whales' &&
-                whaleAddresses &&
-                whaleAddresses.length > 0 &&
-                existing.accountAddresses.includes(JUPITER_PROGRAM_ID)
-            ) {
-                logger.info('🔄 Switching webhook from Jupiter program to whale wallets for credit efficiency');
-                await this.updateWebhookAddresses(existing.webhookId, whaleAddresses);
-                existing.accountAddresses = whaleAddresses;
-            }
-
             return existing;
         }
 
-        // Create new webhook based on type
-        if (type === 'whales' && whaleAddresses && whaleAddresses.length > 0) {
-            return this.registerWhaleWalletsWebhook(whaleAddresses);
-        } else if (type === 'jupiter') {
-            return this.registerJupiterWebhook();
-        } else {
-            // Fallback to Jupiter if no whale addresses
-            logger.warn('No whale addresses provided, falling back to Jupiter program monitoring');
-            return this.registerJupiterWebhook();
-        }
-    }
-
-    /**
-     * Add new whale addresses to an existing webhook.
-     * Merges with existing addresses to avoid duplicates.
-     */
-    async addAddressesToWebhook(newAddresses: string[]): Promise<void> {
-        if (!this.registeredWebhookId) {
-            logger.warn('No registered webhook to add addresses to');
-            return;
-        }
-
-        if (newAddresses.length === 0) return;
-
-        try {
-            // Get current webhook to merge addresses
-            const existing = await this.findWebhookByUrl(this.webhookUrl);
-            if (!existing) {
-                logger.warn('Could not find existing webhook to update');
-                return;
-            }
-
-            // Skip if it's monitoring Jupiter program (all addresses already covered)
-            if (existing.accountAddresses.includes(JUPITER_PROGRAM_ID)) {
-                logger.debug('Webhook is in Jupiter mode, no need to add individual addresses');
-                return;
-            }
-
-            // Merge and deduplicate addresses
-            const mergedAddresses = [...new Set([...existing.accountAddresses, ...newAddresses])];
-
-            if (mergedAddresses.length === existing.accountAddresses.length) {
-                logger.debug('All addresses already in webhook, no update needed');
-                return;
-            }
-
-            const addedCount = mergedAddresses.length - existing.accountAddresses.length;
-            logger.info(`➕ Adding ${addedCount} new whale address(es) to webhook`);
-
-            await this.updateWebhookAddresses(this.registeredWebhookId, mergedAddresses);
-            logger.info(`✅ Webhook now monitoring ${mergedAddresses.length} addresses`);
-        } catch (error) {
-            logger.error('Failed to add addresses to webhook:', error);
-        }
-    }
-
-    /**
-     * Get the current mode of the webhook (whale-wallets vs jupiter-program)
-     */
-    async getWebhookMode(): Promise<'whales' | 'jupiter' | 'none'> {
-        if (!this.registeredWebhookId) return 'none';
-
-        try {
-            const existing = await this.findWebhookByUrl(this.webhookUrl);
-            if (!existing) return 'none';
-            if (existing.accountAddresses.includes(JUPITER_PROGRAM_ID)) return 'jupiter';
-            return 'whales';
-        } catch {
-            return 'none';
-        }
+        return this.registerJupiterWebhook();
     }
 
     /**
