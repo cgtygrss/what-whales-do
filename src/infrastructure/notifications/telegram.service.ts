@@ -62,6 +62,17 @@ export class TelegramService implements ITelegramService {
             // Initialize without polling - polling will be started via start()
             this.bot = new TelegramBot(token);
             this.ready = true;
+
+            // Handle polling errors gracefully (409 conflicts, network issues)
+            this.bot.on('polling_error', (error: Error) => {
+                const msg = (error as any)?.message || String(error);
+                if (msg.includes('409 Conflict')) {
+                    logger.warn('Telegram polling conflict detected — another instance may be running. Retrying...');
+                } else {
+                    logger.error('Telegram polling error:', msg);
+                }
+            });
+
             logger.info('✅ Telegram bot initialized');
         } catch (error) {
             logger.error('Failed to initialize Telegram bot:', error);
@@ -75,8 +86,35 @@ export class TelegramService implements ITelegramService {
         }
 
         try {
-            // Start polling
-            await this.bot.startPolling();
+            // Clear any stale getUpdates session from a previous crash/restart.
+            // This prevents the "409 Conflict: terminated by other getUpdates request" error.
+            // Step 1: Stop any local polling
+            try {
+                await this.bot.stopPolling();
+            } catch {
+                // Ignore — may not have been polling
+            }
+
+            // Step 2: Call deleteWebhook with drop_pending_updates to force-reset
+            // the bot's session on Telegram's servers
+            try {
+                const token = (this.bot as any).token as string;
+                if (token) {
+                    const res = await fetch(
+                        `https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=true`
+                    );
+                    const body = await res.json();
+                    logger.debug('Cleared Telegram webhook/pending updates:', body);
+
+                    // Small delay to let Telegram release the polling lock
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                }
+            } catch (err) {
+                logger.debug('Could not clear Telegram session (non-fatal):', err);
+            }
+
+            // Step 3: Start polling
+            await this.bot.startPolling({ restart: true });
             logger.info('✅ Telegram bot started polling');
         } catch (error) {
             logger.error('Failed to start Telegram polling:', error);
