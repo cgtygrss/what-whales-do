@@ -102,7 +102,7 @@ export class ApplicationService {
      * Call this BEFORE database, Telegram, or any other slow init.
      */
     async startHttpServerEarly(): Promise<void> {
-        logger.info('📡 Starting webhook server early (before full init)...');
+        logger.info(`📡 Starting webhook server early (port: ${this.config.webhook.port}, path: ${this.config.webhook.path})...`);
 
         this.webhookProcessor = new WebhookProcessor({
             whaleThresholdSol: this.config.whaleThresholdSol,

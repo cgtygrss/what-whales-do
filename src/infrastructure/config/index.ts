@@ -77,7 +77,8 @@ export function loadConfig(): AppConfig {
         // Webhook (Helius)
         webhook: {
             enabled: getEnvVarBoolean('WEBHOOK_ENABLED', true),
-            port: getEnvVarNumber('WEBHOOK_PORT', 3000),
+            // Render (and similar PaaS) sets PORT env var — always prefer it
+            port: getEnvVarNumber('PORT', getEnvVarNumber('WEBHOOK_PORT', 3000)),
             path: getEnvVar('WEBHOOK_PATH', false) || '/webhook/helius',
             publicUrl: getEnvVar('WEBHOOK_PUBLIC_URL', false) || '',
             secret: getEnvVar('WEBHOOK_SECRET', false) || undefined,
