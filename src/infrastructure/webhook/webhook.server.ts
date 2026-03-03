@@ -80,6 +80,9 @@ export class WebhookServer {
             try {
                 const payload = req.body as HeliusWebhookPayload[];
 
+                // 🔍 LOG RAW WEBHOOK DATA
+                logger.info('📦 RAW WEBHOOK PAYLOAD:', JSON.stringify(req.body, null, 2));
+
                 if (!Array.isArray(payload)) {
                     logger.warn('Received non-array webhook payload');
                     res.status(400).json({ error: 'Expected array of transactions' });

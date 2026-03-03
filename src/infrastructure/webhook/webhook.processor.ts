@@ -184,11 +184,24 @@ export class WebhookProcessor {
         let primaryTokenName: string | undefined;
         let primaryTokenAmount: number | undefined;
 
-        // Check for native SOL input/output (SOL-centric perspective)
-        if (swap.nativeInput) {
-            const solAmount = Number(swap.nativeInput.amount) / LAMPORTS_PER_SOL;
+        const hasNativeInput = !!swap.nativeInput;
+        const hasNativeOutput = !!swap.nativeOutput;
+
+        // Determine transaction type from a TOKEN-centric perspective:
+        //   - nativeInput only  → wallet spends SOL to acquire token  = BUY
+        //   - nativeOutput only → wallet sells token to receive SOL   = SELL
+        //   - both present      → multi-hop swap routed through SOL   = SWAP
+        if (hasNativeInput && hasNativeOutput) {
+            // Token-to-token swap routed through SOL (e.g. TokenA → SOL → TokenB)
+            transactionType = 'SWAP';
+            const inputSol = Number(swap.nativeInput!.amount) / LAMPORTS_PER_SOL;
+            const outputSol = Number(swap.nativeOutput!.amount) / LAMPORTS_PER_SOL;
+            amountSol = Math.max(inputSol, outputSol);
+        } else if (hasNativeInput) {
+            // SOL leaves wallet → buying tokens with SOL
+            const solAmount = Number(swap.nativeInput!.amount) / LAMPORTS_PER_SOL;
             amountSol = solAmount;
-            transactionType = 'SELL'; // SOL leaving wallet = selling SOL
+            transactionType = 'SELL';
 
             fromToken = {
                 mint: 'So11111111111111111111111111111111111111112',
@@ -197,12 +210,11 @@ export class WebhookProcessor {
                 amount: solAmount,
                 decimals: 9,
             };
-        }
-
-        if (swap.nativeOutput) {
-            const solAmount = Number(swap.nativeOutput.amount) / LAMPORTS_PER_SOL;
-            amountSol = Math.max(amountSol, solAmount);
-            transactionType = 'BUY'; // SOL entering wallet = buying SOL
+        } else if (hasNativeOutput) {
+            // SOL enters wallet → selling tokens for SOL
+            const solAmount = Number(swap.nativeOutput!.amount) / LAMPORTS_PER_SOL;
+            amountSol = solAmount;
+            transactionType = 'BUY';
 
             toToken = {
                 mint: 'So11111111111111111111111111111111111111112',
@@ -220,7 +232,7 @@ export class WebhookProcessor {
             return null;
         }
 
-        // Process token inputs
+        // Process token inputs (tokens leaving wallet)
         if (swap.tokenInputs && swap.tokenInputs.length > 0) {
             const input = swap.tokenInputs[0];
             const amount = parseInt(input.rawTokenAmount.tokenAmount) / Math.pow(10, input.rawTokenAmount.decimals);
@@ -234,8 +246,16 @@ export class WebhookProcessor {
                 decimals: input.rawTokenAmount.decimals,
             };
 
-            // If no SOL amount yet, this might be a token-to-token swap
-            if (!swap.nativeOutput) {
+            // When selling tokens for SOL, the input token is the primary
+            if (transactionType === 'SELL') {
+                primaryTokenMint = input.mint;
+                primaryTokenSymbol = metadata?.symbol;
+                primaryTokenName = metadata?.name;
+                primaryTokenAmount = amount;
+            }
+
+            // Token-to-token swap: also track the input token
+            if (transactionType === 'SWAP') {
                 primaryTokenMint = input.mint;
                 primaryTokenSymbol = metadata?.symbol;
                 primaryTokenName = metadata?.name;
@@ -243,7 +263,7 @@ export class WebhookProcessor {
             }
         }
 
-        // Process token outputs
+        // Process token outputs (tokens entering wallet)
         if (swap.tokenOutputs && swap.tokenOutputs.length > 0) {
             const output = swap.tokenOutputs[0];
             const amount = parseInt(output.rawTokenAmount.tokenAmount) / Math.pow(10, output.rawTokenAmount.decimals);
@@ -257,8 +277,8 @@ export class WebhookProcessor {
                 decimals: output.rawTokenAmount.decimals,
             };
 
-            // If buying a token (SOL -> Token), track the token
-            if (swap.nativeInput) {
+            // When buying tokens with SOL, the output token is the primary
+            if (transactionType === 'BUY') {
                 primaryTokenMint = output.mint;
                 primaryTokenSymbol = metadata?.symbol;
                 primaryTokenName = metadata?.name;
