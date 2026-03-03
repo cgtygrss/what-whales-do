@@ -5,7 +5,8 @@
 
 import express, { Express, Request, Response, NextFunction } from 'express';
 import { Server } from 'http';
-import { HeliusWebhookPayload, WebhookConfig } from './webhook.types';
+import crypto from 'crypto';
+import { HeliusWebhookPayload, WebhookServerConfig } from './webhook.types';
 import logger from '../../shared/utils/logger';
 
 export type WebhookHandler = (transactions: HeliusWebhookPayload[]) => Promise<void>;
@@ -13,10 +14,10 @@ export type WebhookHandler = (transactions: HeliusWebhookPayload[]) => Promise<v
 export class WebhookServer {
     private app: Express;
     private server: Server | null = null;
-    private config: WebhookConfig;
+    private config: WebhookServerConfig;
     private handler: WebhookHandler | null = null;
 
-    constructor(config: WebhookConfig) {
+    constructor(config: WebhookServerConfig) {
         this.config = config;
         this.app = express();
         this.setupMiddleware();
@@ -39,8 +40,19 @@ export class WebhookServer {
         // Auth header validation (if secret is configured)
         if (this.config.secret) {
             this.app.use(this.config.path, (req: Request, res: Response, next: NextFunction) => {
-                const authHeader = req.get('Authorization');
-                if (authHeader !== this.config.secret) {
+                const authHeader = req.get('Authorization') || '';
+                const secret = this.config.secret || '';
+
+                // Use timing-safe comparison to prevent timing attacks
+                let isValid = false;
+                if (authHeader.length === secret.length) {
+                    isValid = crypto.timingSafeEqual(
+                        Buffer.from(authHeader),
+                        Buffer.from(secret)
+                    );
+                }
+
+                if (!isValid) {
                     logger.warn('Webhook request with invalid auth header', {
                         ip: req.ip,
                         receivedHeader: authHeader?.substring(0, 10) + '...',
@@ -74,9 +86,23 @@ export class WebhookServer {
                     return;
                 }
 
+                // Validate each payload has required fields
+                const validPayloads = payload.filter((tx: any) => {
+                    if (!tx || typeof tx !== 'object') return false;
+                    if (!tx.signature || typeof tx.signature !== 'string') return false;
+                    if (!tx.feePayer || typeof tx.feePayer !== 'string') return false;
+                    if (typeof tx.timestamp !== 'number') return false;
+                    if (typeof tx.slot !== 'number') return false;
+                    return true;
+                }) as HeliusWebhookPayload[];
+
+                if (validPayloads.length < payload.length) {
+                    logger.warn(`Dropped ${payload.length - validPayloads.length} malformed payload(s)`);
+                }
+
                 // Pre-filter: only forward SWAP transactions to the handler
-                const swapPayloads = payload.filter(tx => tx.type === 'SWAP');
-                const droppedCount = payload.length - swapPayloads.length;
+                const swapPayloads = validPayloads.filter(tx => tx.type === 'SWAP');
+                const droppedCount = validPayloads.length - swapPayloads.length;
 
                 if (droppedCount > 0) {
                     logger.debug(`🔽 Pre-filter: dropped ${droppedCount}/${payload.length} non-SWAP transactions`);

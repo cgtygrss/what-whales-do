@@ -156,9 +156,6 @@ export class ProcessTransactionsUseCase
             return { processed: false, isAlert: false, isNewWhale: false, isWhale: false };
         }
 
-        // Mark as processed
-        this.processedSignatures.add(tx.signature);
-
         let isWhale = false;
         let isNewWhale = false;
         let alertType: AlertType | undefined;
@@ -181,9 +178,6 @@ export class ProcessTransactionsUseCase
                     alertType = 'WHALE';
                 }
             }
-
-            // Set alert type on transaction DTO
-            tx.alertType = alertType;
         }
 
         // Create transaction entity
@@ -208,7 +202,14 @@ export class ProcessTransactionsUseCase
         });
 
         // Save transaction
-        await this.transactionRepository.save(transactionEntity.toEntity());
+        try {
+            await this.transactionRepository.save(transactionEntity.toEntity());
+            // Only mark as processed after successful save
+            this.processedSignatures.add(tx.signature);
+        } catch (error) {
+            logger.error(`Failed to save transaction ${tx.signature}:`, error);
+            return { processed: false, isAlert: false, isNewWhale: false, isWhale: false };
+        }
 
         // Publish processed event
         this.eventBus.publish(

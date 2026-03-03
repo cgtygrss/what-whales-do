@@ -26,6 +26,7 @@ import { TelegramCommandHandler } from './presentation/bot/telegram-commands';
 import logger from './shared/utils/logger';
 
 let application: ApplicationService | null = null;
+let isShuttingDown = false;
 
 /**
  * Bootstrap the application
@@ -78,7 +79,8 @@ async function bootstrap(): Promise<void> {
                     container.resolve<ITransactionRepository>('transactionRepository'),
                     subscriptionRepository,
                     container.resolve<ITweetGenerator>('tweetGenerator'),
-                    twitterService
+                    twitterService,
+                    config.telegram
                 );
 
                 // Wire up subscription change callback so ApplicationService
@@ -103,6 +105,11 @@ async function bootstrap(): Promise<void> {
  * Graceful shutdown
  */
 async function shutdown(): Promise<void> {
+    if (isShuttingDown) {
+        logger.debug('Shutdown already in progress, skipping...');
+        return;
+    }
+    isShuttingDown = true;
     logger.info('Shutting down...');
 
     try {
@@ -138,10 +145,10 @@ function setupShutdownHandlers(): void {
         process.exit(1);
     });
 
-    process.on('unhandledRejection', async (reason) => {
+    process.on('unhandledRejection', (reason) => {
         logger.error('Unhandled rejection:', reason);
-        await shutdown();
-        process.exit(1);
+        // Don't exit — unhandled rejections are often non-fatal.
+        // The specific operation that failed will log its own error.
     });
 }
 

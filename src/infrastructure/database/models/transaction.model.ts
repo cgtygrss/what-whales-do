@@ -33,6 +33,12 @@ const transactionSchema = new Schema<TransactionDocument>(
         amountToken: {
             type: Number,
         },
+        fromToken: {
+            type: Schema.Types.Mixed,
+        },
+        toToken: {
+            type: Schema.Types.Mixed,
+        },
         amountSol: {
             type: Number,
             required: true,

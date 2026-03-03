@@ -32,6 +32,8 @@ export class MongoTransactionRepository implements ITransactionRepository {
             telegramSent: doc.telegramSent,
             telegramMessageId: doc.telegramMessageId,
             isWhaleTransaction: doc.isWhaleTransaction,
+            fromToken: (doc as any).fromToken,
+            toToken: (doc as any).toToken,
         };
     }
 
@@ -41,8 +43,8 @@ export class MongoTransactionRepository implements ITransactionRepository {
     }
 
     async exists(signature: string): Promise<boolean> {
-        const count = await TransactionModel.countDocuments({ signature });
-        return count > 0;
+        const doc = await TransactionModel.findOne({ signature }).select('_id').lean();
+        return doc !== null;
     }
 
     async save(transaction: TransactionEntity): Promise<TransactionEntity> {
@@ -64,6 +66,8 @@ export class MongoTransactionRepository implements ITransactionRepository {
             telegramSent: transaction.telegramSent ?? false,
             telegramMessageId: transaction.telegramMessageId,
             isWhaleTransaction: transaction.isWhaleTransaction,
+            fromToken: transaction.fromToken,
+            toToken: transaction.toToken,
         });
 
         await doc.save();

@@ -17,7 +17,7 @@ function getEnvVar(key: string, required: boolean = true): string {
 function getEnvVarNumber(key: string, defaultValue: number): number {
     const value = process.env[key];
     if (!value) return defaultValue;
-    const parsed = parseInt(value, 10);
+    const parsed = Number(value);
     if (isNaN(parsed)) {
         throw new ConfigurationError(`Environment variable ${key} must be a number`);
     }

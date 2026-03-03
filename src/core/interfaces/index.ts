@@ -109,7 +109,7 @@ export interface IDomainEvent {
 }
 
 export interface IEventBus {
-    publish<T extends IDomainEvent>(event: T): void;
+    publish<T extends IDomainEvent>(event: T): void | Promise<void>;
     subscribe<T extends IDomainEvent>(
         eventType: string,
         handler: EventHandler<T>

@@ -147,6 +147,11 @@ export class ApplicationService {
             await this.webhookServer.stop();
         }
 
+        // Stop SOL price updates
+        if (this.webhookProcessor) {
+            this.webhookProcessor.stopSolPriceUpdates();
+        }
+
         await this.telegramService.stop();
 
         this.logFinalStats();
@@ -175,6 +180,7 @@ export class ApplicationService {
             whaleThresholdSol: this.config.whaleThresholdSol,
             whaleThresholdUsd: this.config.whaleThresholdUsd,
             minProcessSol: this.config.webhook.minProcessSol,
+            highValueThresholdUsd: this.config.dbSaveThresholdUsd,
         });
 
         this.webhookServer = new WebhookServer({
@@ -371,7 +377,7 @@ export class ApplicationService {
     private logConfiguration(): void {
         logger.info('Configuration:');
         logger.info(`  - Whale threshold: ${this.config.whaleThresholdSol} SOL / \$${this.config.whaleThresholdUsd} USD`);
-        logger.info(`  - Min process SOL: ${this.config.webhook.minProcessSol} SOL (~\$${this.config.webhook.minProcessSol * 200} USD)`);
+        logger.info(`  - Min process SOL: ${this.config.webhook.minProcessSol} SOL`);
         logger.info(`  - DB save threshold: \$${this.config.dbSaveThresholdUsd} USD`);
         logger.info(`  - Webhook URL: ${this.config.webhook.publicUrl}${this.config.webhook.path}`);
         logger.info(`  - Twitter enabled: ${this.config.twitter.enabled}`);

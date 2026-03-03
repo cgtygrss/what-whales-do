@@ -28,13 +28,17 @@ export class EventBus implements IEventBus {
      * Reset instance (useful for testing)
      */
     public static resetInstance(): void {
+        if (EventBus.instance) {
+            EventBus.instance.clearAllHandlers();
+        }
         EventBus.instance = null;
     }
 
     /**
-     * Publish an event to all subscribers
+     * Publish an event to all subscribers.
+     * Critical event handlers are awaited. Failures are logged.
      */
-    public publish<T extends IDomainEvent>(event: T): void {
+    public async publish<T extends IDomainEvent>(event: T): Promise<void> {
         const eventHandlers = this.handlers.get(event.eventType);
         
         if (!eventHandlers || eventHandlers.size === 0) {
@@ -44,16 +48,16 @@ export class EventBus implements IEventBus {
 
         logger.debug(`Publishing event: ${event.eventType} to ${eventHandlers.size} handlers`);
 
-        // Execute handlers asynchronously
-        for (const handler of eventHandlers) {
-            setImmediate(async () => {
-                try {
-                    await handler(event);
-                } catch (error) {
-                    logger.error(`Error handling event ${event.eventType}:`, error);
-                }
-            });
-        }
+        // Execute handlers and await them so failures are caught
+        const handlerPromises = Array.from(eventHandlers).map(async (handler) => {
+            try {
+                await handler(event);
+            } catch (error) {
+                logger.error(`Error handling event ${event.eventType}:`, error);
+            }
+        });
+
+        await Promise.all(handlerPromises);
     }
 
     /**

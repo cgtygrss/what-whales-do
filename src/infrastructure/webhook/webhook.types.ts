@@ -98,8 +98,8 @@ export interface TokenBalanceChange {
     };
 }
 
-// Webhook Configuration
-export interface WebhookConfig {
+// Webhook Server Configuration
+export interface WebhookServerConfig {
     port: number;
     path: string;
     secret?: string;

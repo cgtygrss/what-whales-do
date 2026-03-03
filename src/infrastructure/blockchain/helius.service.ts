@@ -9,9 +9,11 @@ import { IBlockchainService } from '../../core/interfaces';
 import { WalletPortfolioDTO } from '../../shared/types';
 import { HeliusApiError } from '../../shared/errors';
 import logger from '../../shared/utils/logger';
+import { retryWithBackoff } from '../../shared/utils';
 
-// Default SOL price (should be updated from price API)
+// Default SOL price (updated periodically via CoinGecko)
 const DEFAULT_SOL_PRICE = 200;
+const SOL_PRICE_UPDATE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 export interface HeliusServiceConfig {
     apiKey: string;
@@ -27,6 +29,7 @@ export class HeliusService implements IBlockchainService {
     private connection: Connection;
     private limiter: Bottleneck;
     private solPrice: number = DEFAULT_SOL_PRICE;
+    private solPriceUpdateTimer: ReturnType<typeof setInterval> | null = null;
 
     constructor(config: HeliusServiceConfig) {
         this.rpcUrl =
@@ -40,13 +43,18 @@ export class HeliusService implements IBlockchainService {
         });
 
         logger.info('✅ Helius blockchain service initialized');
+
+        // Start periodic SOL price updates
+        this.startSolPriceUpdates();
     }
 
     async getWalletBalance(address: string): Promise<number> {
         try {
             const publicKey = new PublicKey(address);
-            const balance = await this.limiter.schedule(() => 
-                this.connection.getBalance(publicKey)
+            const balance = await retryWithBackoff(
+                () => this.limiter.schedule(() => this.connection.getBalance(publicKey)),
+                3,
+                1000
             );
             return balance / LAMPORTS_PER_SOL;
         } catch (error) {
@@ -77,5 +85,44 @@ export class HeliusService implements IBlockchainService {
     updateSolPrice(price: number): void {
         this.solPrice = price;
         logger.debug(`Updated SOL price to $${price}`);
+    }
+
+    /**
+     * Fetch SOL price from CoinGecko and update
+     */
+    private async fetchSolPrice(): Promise<void> {
+        try {
+            const price = await retryWithBackoff(async () => {
+                const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd');
+                if (!res.ok) throw new Error(`CoinGecko API error: ${res.status}`);
+                const data = await res.json() as { solana?: { usd?: number } };
+                if (!data.solana?.usd) throw new Error('Invalid CoinGecko response');
+                return data.solana.usd;
+            }, 3, 2000);
+
+            this.updateSolPrice(price);
+        } catch (error) {
+            logger.warn('Failed to fetch SOL price for HeliusService, keeping current value:', error);
+        }
+    }
+
+    /**
+     * Start periodic SOL price updates
+     */
+    private startSolPriceUpdates(): void {
+        this.fetchSolPrice();
+        this.solPriceUpdateTimer = setInterval(() => {
+            this.fetchSolPrice();
+        }, SOL_PRICE_UPDATE_INTERVAL_MS);
+    }
+
+    /**
+     * Stop SOL price updates (for cleanup)
+     */
+    stopSolPriceUpdates(): void {
+        if (this.solPriceUpdateTimer) {
+            clearInterval(this.solPriceUpdateTimer);
+            this.solPriceUpdateTimer = null;
+        }
     }
 }

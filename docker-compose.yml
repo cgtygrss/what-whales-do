@@ -11,6 +11,8 @@ services:
       - .env
     environment:
       - NODE_ENV=production
+    ports:
+      - "${WEBHOOK_PORT:-3000}:3000"
     volumes:
       - ./logs:/app/logs
     depends_on:
@@ -24,10 +26,10 @@ services:
     restart: unless-stopped
     environment:
       - MONGO_INITDB_DATABASE=whale-tracker
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER:-admin}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:-changeme}
     volumes:
       - mongodb_data:/data/db
-    ports:
-      - "27017:27017"
     networks:
       - whale-network
 

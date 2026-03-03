@@ -11,7 +11,7 @@ import {
     ITweetGenerator,
     ITwitterService,
 } from '../../core/interfaces';
-import { ParsedTransactionDTO } from '../../shared/types';
+import { ParsedTransactionDTO, TelegramConfig } from '../../shared/types';
 import { getSolscanTxUrl } from '../../shared/utils';
 import logger from '../../shared/utils/logger';
 
@@ -23,6 +23,7 @@ export type OnSubscriptionChange = () => void;
 
 export class TelegramCommandHandler {
     private onSubscriptionChange: OnSubscriptionChange | null = null;
+    private adminChatIds: Set<string>;
 
     constructor(
         private readonly bot: TelegramBot,
@@ -30,7 +31,10 @@ export class TelegramCommandHandler {
         private readonly subscriptionRepository: ISubscriptionRepository,
         private readonly tweetGenerator: ITweetGenerator,
         private readonly twitterService: ITwitterService,
-    ) {}
+        telegramConfig?: Pick<TelegramConfig, 'adminChatIds'>,
+    ) {
+        this.adminChatIds = new Set(telegramConfig?.adminChatIds ?? []);
+    }
 
     /**
      * Set a callback that fires when a user subscribes/unsubscribes.
@@ -50,7 +54,7 @@ export class TelegramCommandHandler {
 
     private registerCommands(): void {
         // /start command — auto-subscribe and show menu
-        this.bot.onText(/\/start/i, async (msg) => {
+        this.bot.onText(/^\/start(@\w+)?$/i, async (msg) => {
             const chatId = String(msg.chat.id);
             const isSubscribed = await this.subscriptionRepository.isSubscribed(chatId);
 
@@ -74,7 +78,7 @@ export class TelegramCommandHandler {
         });
 
         // /help command
-        this.bot.onText(/\/help/i, (msg) => {
+        this.bot.onText(/^\/help(@\w+)?$/i, (msg) => {
             const helpText = `🐋 *What Whales Do* — Solana Whale Tracker\n\n` +
                 `Available commands:\n` +
                 `/menu — Open the interactive menu\n` +
@@ -89,7 +93,7 @@ export class TelegramCommandHandler {
         });
 
         // /status command — includes subscriber info
-        this.bot.onText(/\/status/i, async (msg) => {
+        this.bot.onText(/^\/status(@\w+)?$/i, async (msg) => {
             const uptime = process.uptime();
             const hours = Math.floor(uptime / 3600);
             const minutes = Math.floor((uptime % 3600) / 60);
@@ -110,7 +114,7 @@ export class TelegramCommandHandler {
         });
 
         // /stats command
-        this.bot.onText(/\/stats/i, async (msg) => {
+        this.bot.onText(/^\/stats(@\w+)?$/i, async (msg) => {
             const stats = await this.transactionRepository.getStats();
             const text = `📊 *DB Statistics*\n\n` +
                 `Total transactions: ${stats.total}\n` +
@@ -120,10 +124,10 @@ export class TelegramCommandHandler {
         });
 
         // /last command
-        this.bot.onText(/\/last(?: (\d+))?/i, async (msg, match) => {
+        this.bot.onText(/^\/last(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
             const count = Math.min(20, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 5));
-            const txs = await this.transactionRepository.getRecent(100);
-            const whaleTxs = txs.filter(t => t.isWhaleTransaction).slice(0, count);
+            const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000); // Last 7 days
+            const whaleTxs = (await this.transactionRepository.getWhaleTransactions(since)).slice(0, count);
 
             if (whaleTxs.length === 0) {
                 this.bot.sendMessage(msg.chat.id, 'No recent whale transactions found.');
@@ -162,7 +166,7 @@ export class TelegramCommandHandler {
         });
 
         // /subscribe command
-        this.bot.onText(/\/subscribe/i, async (msg) => {
+        this.bot.onText(/^\/subscribe(@\w+)?$/i, async (msg) => {
             const chatId = String(msg.chat.id);
             const isSubscribed = await this.subscriptionRepository.isSubscribed(chatId);
 
@@ -181,7 +185,7 @@ export class TelegramCommandHandler {
         });
 
         // /unsubscribe command
-        this.bot.onText(/\/unsubscribe/i, async (msg) => {
+        this.bot.onText(/^\/unsubscribe(@\w+)?$/i, async (msg) => {
             const chatId = String(msg.chat.id);
             const unsubscribed = await this.subscriptionRepository.unsubscribe(chatId);
             this.onSubscriptionChange?.();
@@ -198,7 +202,7 @@ export class TelegramCommandHandler {
         });
 
         // /menu command
-        this.bot.onText(/\/menu/i, (msg) => {
+        this.bot.onText(/^\/menu(@\w+)?$/i, (msg) => {
             this.sendMainMenu(msg.chat.id);
         });
     }
@@ -222,6 +226,12 @@ export class TelegramCommandHandler {
                 } else if (data === 'menu_unsubscribe') {
                     await this.handleUnsubscribeCallback(chatId, query.id);
                 } else if (data.startsWith('post_twitter:')) {
+                    // Only admins can post tweets
+                    const chatIdStr = String(chatId);
+                    if (this.adminChatIds.size > 0 && !this.adminChatIds.has(chatIdStr)) {
+                        await this.bot.answerCallbackQuery(query.id, { text: '⛔ Only admins can post tweets' });
+                        return;
+                    }
                     await this.handlePostTwitterCallback(data, chatId, query.id);
                 }
             } catch (error) {
@@ -323,8 +333,8 @@ export class TelegramCommandHandler {
     }
 
     private async handleRecentCallback(chatId: number, queryId: string): Promise<void> {
-        const txs = await this.transactionRepository.getRecent(100);
-        const whaleTxs = txs.filter(t => t.isWhaleTransaction).slice(0, 5);
+        const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000); // Last 7 days
+        const whaleTxs = (await this.transactionRepository.getWhaleTransactions(since)).slice(0, 5);
 
         if (whaleTxs.length === 0) {
             await this.bot.sendMessage(chatId, 'No recent whale transactions found.');

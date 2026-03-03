@@ -18,6 +18,13 @@ import { TelegramApiError } from '../../shared/errors';
 import logger from '../../shared/utils/logger';
 import { getSolscanTxUrl } from '../../shared/utils';
 
+/**
+ * Escape Markdown special characters for Telegram
+ */
+function escapeMarkdown(text: string): string {
+    return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, '\\$1');
+}
+
 export interface TelegramServiceConfig extends TelegramConfig {
     dryRun?: boolean;
     rateLimit?: {
@@ -31,8 +38,8 @@ export class TelegramService implements ITelegramService {
     private limiter: Bottleneck;
     private enabled: boolean;
     private dryRun: boolean;
-    private defaultChatId: string;
     private ready: boolean = false;
+    private botToken: string = '';
 
     constructor(
         config: TelegramServiceConfig,
@@ -41,7 +48,6 @@ export class TelegramService implements ITelegramService {
     ) {
         this.enabled = config.enabled;
         this.dryRun = config.dryRun ?? false;
-        this.defaultChatId = config.chatId;
 
         this.limiter = new Bottleneck({
             minTime: config.rateLimit?.minTime ?? 1000,
@@ -61,7 +67,7 @@ export class TelegramService implements ITelegramService {
         try {
             // Initialize without polling - polling will be started via start()
             this.bot = new TelegramBot(token);
-            this.ready = true;
+            this.botToken = token;
 
             // Handle polling errors gracefully (409 conflicts, network issues)
             this.bot.on('polling_error', (error: Error) => {
@@ -98,7 +104,7 @@ export class TelegramService implements ITelegramService {
             // Step 2: Call deleteWebhook with drop_pending_updates to force-reset
             // the bot's session on Telegram's servers
             try {
-                const token = (this.bot as any).token as string;
+                const token = this.botToken;
                 if (token) {
                     const res = await fetch(
                         `https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=true`
@@ -115,6 +121,7 @@ export class TelegramService implements ITelegramService {
 
             // Step 3: Start polling
             await this.bot.startPolling({ restart: true });
+            this.ready = true;
             logger.info('✅ Telegram bot started polling');
         } catch (error) {
             logger.error('Failed to start Telegram polling:', error);
@@ -125,6 +132,7 @@ export class TelegramService implements ITelegramService {
     async stop(): Promise<void> {
         if (this.bot) {
             await this.bot.stopPolling();
+            this.ready = false;
             logger.info('Telegram bot stopped');
         }
     }
@@ -166,6 +174,7 @@ export class TelegramService implements ITelegramService {
         try {
             // Generate content using tweet generator
             const content = this.tweetGenerator.generateTweet(transaction);
+            const safeText = escapeMarkdown(content.text);
 
             // Create inline keyboard
             const keyboard = {
@@ -186,7 +195,7 @@ export class TelegramService implements ITelegramService {
 
             let sent = 0;
             for (const sub of subscribers) {
-                const result = await this.sendMessage(sub.chatId, content.text, {
+                const result = await this.sendMessage(sub.chatId, safeText, {
                     parseMode: 'Markdown',
                     replyMarkup: keyboard,
                 });
@@ -214,9 +223,6 @@ export class TelegramService implements ITelegramService {
             let sent = 0;
 
             for (const sub of subscribers) {
-                // Skip default chat (already sent)
-                if (sub.chatId === this.defaultChatId) continue;
-
                 const result = await this.sendMessage(sub.chatId, text, {
                     parseMode: 'Markdown',
                 });

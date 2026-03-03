@@ -8,9 +8,11 @@ import { LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { HeliusWebhookPayload } from './webhook.types';
 import { ParsedTransactionDTO, TransactionType, TokenInfo } from '../../shared/types';
 import logger from '../../shared/utils/logger';
+import { retryWithBackoff } from '../../shared/utils';
 
-// Default SOL price - should be updated from price API
+// Default SOL price — updated periodically via CoinGecko
 const DEFAULT_SOL_PRICE = 200;
+const SOL_PRICE_UPDATE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 // Known token metadata cache
 const TOKEN_METADATA: Record<string, { symbol: string; name: string; decimals: number }> = {
@@ -23,6 +25,7 @@ export interface WebhookProcessorConfig {
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
     minProcessSol: number;
+    highValueThresholdUsd?: number;
     solPrice?: number;
 }
 
@@ -51,10 +54,17 @@ export class WebhookProcessor {
         lastLogTime: Date.now(),
     };
 
+    private highValueThresholdUsd: number;
+    private solPriceUpdateTimer: ReturnType<typeof setInterval> | null = null;
+
     constructor(config: WebhookProcessorConfig) {
         this.config = config;
         this.solPrice = config.solPrice || DEFAULT_SOL_PRICE;
+        this.highValueThresholdUsd = config.highValueThresholdUsd ?? 5000;
         logger.info(`📊 WebhookProcessor initialized — min process threshold: ${config.minProcessSol} SOL (~$${config.minProcessSol * this.solPrice})`);
+
+        // Start periodic SOL price updates
+        this.startSolPriceUpdates();
     }
 
     /**
@@ -62,6 +72,57 @@ export class WebhookProcessor {
      */
     updateSolPrice(price: number): void {
         this.solPrice = price;
+    }
+
+    /**
+     * Fetch SOL price from CoinGecko and update
+     */
+    private async fetchSolPrice(): Promise<void> {
+        try {
+            const price = await retryWithBackoff(async () => {
+                const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd');
+                if (!res.ok) throw new Error(`CoinGecko API error: ${res.status}`);
+                const data = await res.json() as { solana?: { usd?: number } };
+                if (!data.solana?.usd) throw new Error('Invalid CoinGecko response');
+                return data.solana.usd;
+            }, 3, 2000);
+
+            const oldPrice = this.solPrice;
+            this.updateSolPrice(price);
+            logger.info(`💰 SOL price updated: $${oldPrice} → $${price}`);
+        } catch (error) {
+            logger.warn('Failed to fetch SOL price, keeping current value:', error);
+        }
+    }
+
+    /**
+     * Start periodic SOL price updates
+     */
+    private startSolPriceUpdates(): void {
+        // Fetch immediately on startup
+        this.fetchSolPrice();
+
+        // Then update periodically
+        this.solPriceUpdateTimer = setInterval(() => {
+            this.fetchSolPrice();
+        }, SOL_PRICE_UPDATE_INTERVAL_MS);
+    }
+
+    /**
+     * Stop periodic SOL price updates
+     */
+    stopSolPriceUpdates(): void {
+        if (this.solPriceUpdateTimer) {
+            clearInterval(this.solPriceUpdateTimer);
+            this.solPriceUpdateTimer = null;
+        }
+    }
+
+    /**
+     * Get current SOL price
+     */
+    getSolPrice(): number {
+        return this.solPrice;
     }
 
     /**
@@ -125,9 +186,9 @@ export class WebhookProcessor {
 
         // Check for native SOL input/output
         if (swap.nativeInput) {
-            const solAmount = parseInt(swap.nativeInput.amount) / LAMPORTS_PER_SOL;
+            const solAmount = Number(swap.nativeInput.amount) / LAMPORTS_PER_SOL;
             amountSol = solAmount;
-            transactionType = 'SELL'; // Spending SOL = buying token
+            transactionType = 'BUY'; // Spending SOL = buying token
 
             fromToken = {
                 mint: 'So11111111111111111111111111111111111111112',
@@ -139,9 +200,9 @@ export class WebhookProcessor {
         }
 
         if (swap.nativeOutput) {
-            const solAmount = parseInt(swap.nativeOutput.amount) / LAMPORTS_PER_SOL;
+            const solAmount = Number(swap.nativeOutput.amount) / LAMPORTS_PER_SOL;
             amountSol = Math.max(amountSol, solAmount);
-            transactionType = 'BUY'; // Receiving SOL = selling token
+            transactionType = 'SELL'; // Receiving SOL = selling token
 
             toToken = {
                 mint: 'So11111111111111111111111111111111111111112',
@@ -212,7 +273,7 @@ export class WebhookProcessor {
         let alertType: 'WHALE' | 'HIGH_VALUE' | undefined;
         if (amountSol >= this.config.whaleThresholdSol || amountUsd >= this.config.whaleThresholdUsd) {
             alertType = 'WHALE';
-        } else if (amountUsd >= 5000) { // High value but not whale
+        } else if (amountUsd >= this.highValueThresholdUsd) { // High value but not whale
             alertType = 'HIGH_VALUE';
         }
 

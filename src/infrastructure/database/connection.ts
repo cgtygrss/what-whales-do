@@ -3,6 +3,7 @@ import logger from '../../shared/utils/logger';
 import { DatabaseConnectionError } from '../../shared/errors';
 
 let isConnected = false;
+let listenersAttached = false;
 
 export interface DatabaseConfig {
     uri: string;
@@ -34,21 +35,25 @@ export async function connectDatabase(config: DatabaseConfig): Promise<void> {
         isConnected = true;
         logger.info('✅ Connected to MongoDB successfully');
 
-        // Handle connection events
-        mongoose.connection.on('error', (error) => {
-            logger.error('MongoDB connection error:', error);
-            isConnected = false;
-        });
+        // Handle connection events (only attach once)
+        if (!listenersAttached) {
+            listenersAttached = true;
 
-        mongoose.connection.on('disconnected', () => {
-            logger.warn('MongoDB disconnected');
-            isConnected = false;
-        });
+            mongoose.connection.on('error', (error) => {
+                logger.error('MongoDB connection error:', error);
+                isConnected = false;
+            });
 
-        mongoose.connection.on('reconnected', () => {
-            logger.info('MongoDB reconnected');
-            isConnected = true;
-        });
+            mongoose.connection.on('disconnected', () => {
+                logger.warn('MongoDB disconnected');
+                isConnected = false;
+            });
+
+            mongoose.connection.on('reconnected', () => {
+                logger.info('MongoDB reconnected');
+                isConnected = true;
+            });
+        }
     } catch (error) {
         logger.error('Failed to connect to MongoDB:', error);
         throw new DatabaseConnectionError(
