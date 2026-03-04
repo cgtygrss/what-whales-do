@@ -132,34 +132,7 @@ export class TelegramCommandHandler {
 
         // /help — command overview
         this.bot.onText(/^\/help(@\w+)?$/i, (msg) => {
-            const helpText =
-                `🐋 <b>What Whales Do</b> — Command Reference\n\n` +
-                `<b>Alerts</b>\n` +
-                `/subscribe — Subscribe to whale alerts\n` +
-                `/unsubscribe — Stop receiving alerts\n\n` +
-                `<b>Plan &amp; Preferences</b>\n` +
-                `/plan — Show your plan access and trial/payment status\n` +
-                `/setmin &lt;usd&gt; — Minimum alert size for your chat\n` +
-                `/setquality &lt;0-100&gt; — Minimum confidence score\n\n` +
-                `<b>Explore</b>\n` +
-                `/recent — Last 5 large transactions\n` +
-                `/buys — Recent large buys\n` +
-                `/sells — Recent large sells\n` +
-                `/top — Top 5 biggest transactions (24h)\n` +
-                `/insights [days] — Whale + profit dashboard\n` +
-                `/whales [days] — Real whale wallets (bot-filtered)\n` +
-                `/profits [days] — High-profit wallets\n` +
-                `/wallet &lt;address&gt; — Lookup a wallet's history\n\n` +
-                `<b>Advanced Reports</b>\n` +
-                `/smartmoney [days] — Smart money consensus\n` +
-                `/token &lt;symbol&gt; [days] — Token deep dive\n` +
-                `/moves [hours] — Real-time whale moves\n` +
-                `/alpha [days] — Alpha token scanner\n\n` +
-                `<b>Info</b>\n` +
-                `/status — Bot uptime &amp; stats\n` +
-                `/menu — Interactive menu\n` +
-                `/help — This message`;
-            this.bot.sendMessage(msg.chat.id, helpText, { parse_mode: 'HTML' });
+            this.sendHelp(msg.chat.id);
         });
 
         // /status — bot health + subscriber count
@@ -178,7 +151,7 @@ export class TelegramCommandHandler {
             const parsedAmount = Number(match?.[1]);
 
             if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
-                await this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /setmin <usd_amount>');
+                await this.sendWithNav(msg.chat.id, '⚠️ Usage: /setmin &lt;usd_amount&gt;');
                 return;
             }
 
@@ -188,14 +161,14 @@ export class TelegramCommandHandler {
             });
 
             if (!updated) {
-                await this.bot.sendMessage(msg.chat.id, '⚠️ Could not update preferences right now.');
+                await this.sendWithNav(msg.chat.id, '⚠️ Could not update preferences right now.');
                 return;
             }
 
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 msg.chat.id,
                 `✅ Minimum alert amount set to <b>${formatUsd(updated.alertPreferences.minAlertUsd)}</b>.`,
-                { parse_mode: 'HTML' }
+                [[{ text: '⚙️ Settings', callback_data: 'nav_settings' }]],
             );
         });
 
@@ -205,7 +178,7 @@ export class TelegramCommandHandler {
             const parsedScore = Number(match?.[1]);
 
             if (Number.isNaN(parsedScore) || parsedScore < 0 || parsedScore > 100) {
-                await this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /setquality <0-100>');
+                await this.sendWithNav(msg.chat.id, '⚠️ Usage: /setquality &lt;0-100&gt;');
                 return;
             }
 
@@ -215,14 +188,14 @@ export class TelegramCommandHandler {
             });
 
             if (!updated) {
-                await this.bot.sendMessage(msg.chat.id, '⚠️ Could not update preferences right now.');
+                await this.sendWithNav(msg.chat.id, '⚠️ Could not update preferences right now.');
                 return;
             }
 
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 msg.chat.id,
                 `✅ Minimum confidence score set to <b>${updated.alertPreferences.minConfidenceScore}/100</b>.`,
-                { parse_mode: 'HTML' }
+                [[{ text: '⚙️ Settings', callback_data: 'nav_settings' }]],
             );
         });
 
@@ -313,7 +286,7 @@ export class TelegramCommandHandler {
         this.bot.onText(/^\/token(?:@\w+)?\s+(\S+)(?:\s+(\d+))?$/i, async (msg, match) => {
             const tokenQuery = match?.[1];
             if (!tokenQuery) {
-                this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /token <symbol_or_address> [days]');
+                this.sendWithNav(msg.chat.id, '⚠️ Usage: /token &lt;symbol_or_address&gt; [days]');
                 return;
             }
             const days = Math.min(30, Math.max(1, match?.[2] ? parseInt(match[2], 10) : 7));
@@ -322,10 +295,9 @@ export class TelegramCommandHandler {
 
         // /token without args — show usage
         this.bot.onText(/^\/token(@\w+)?$/i, (msg) => {
-            this.bot.sendMessage(
+            this.sendWithNav(
                 msg.chat.id,
                 '⚠️ Please provide a token symbol or mint address.\n\nUsage: <code>/token &lt;symbol&gt; [days]</code>\nExample: <code>/token BONK 7</code>',
-                { parse_mode: 'HTML' },
             );
         });
 
@@ -345,7 +317,7 @@ export class TelegramCommandHandler {
         this.bot.onText(/^\/wallet(?:@\w+)?\s+([A-Za-z0-9]{32,44})$/i, async (msg, match) => {
             const address = match?.[1];
             if (!address) {
-                this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /wallet <solana_address>');
+                this.sendWithNav(msg.chat.id, '⚠️ Usage: /wallet &lt;solana_address&gt;');
                 return;
             }
             await this.sendWalletInfo(msg.chat.id, address);
@@ -353,10 +325,9 @@ export class TelegramCommandHandler {
 
         // /wallet without address — show usage
         this.bot.onText(/^\/wallet(@\w+)?$/i, (msg) => {
-            this.bot.sendMessage(
+            this.sendWithNav(
                 msg.chat.id,
                 '⚠️ Please provide a wallet address.\n\nUsage: <code>/wallet &lt;address&gt;</code>',
-                { parse_mode: 'HTML' },
             );
         });
 
@@ -370,10 +341,10 @@ export class TelegramCommandHandler {
             this.onSubscriptionChange?.();
 
             const statusLine = this.formatPlanStatusLine(subscription);
-            this.bot.sendMessage(
+            this.sendWithNav(
                 msg.chat.id,
                 `🔔 Subscription active.\n${statusLine}\nUse /plan to view billing status and /setquality to tune alerts.`,
-                { parse_mode: 'HTML' }
+                [[{ text: '⚙️ Settings', callback_data: 'nav_settings' }]],
             );
         });
 
@@ -384,12 +355,15 @@ export class TelegramCommandHandler {
             this.onSubscriptionChange?.();
 
             if (unsubscribed) {
-                this.bot.sendMessage(
+                this.sendWithNav(
                     msg.chat.id,
                     '🔕 Unsubscribed. You won\'t receive alerts anymore.\nUse /subscribe to re-enable.',
+                    [[{ text: '🔔 Re-subscribe', callback_data: 'menu_subscribe' }]],
                 );
             } else {
-                this.bot.sendMessage(msg.chat.id, 'You weren\'t subscribed.');
+                this.sendWithNav(msg.chat.id, 'You weren\'t subscribed.', [
+                    [{ text: '🔔 Subscribe', callback_data: 'menu_subscribe' }],
+                ]);
             }
         });
 
@@ -408,7 +382,30 @@ export class TelegramCommandHandler {
                 const chatId = query.message?.chat.id;
                 if (!chatId) return;
 
+                const messageId = query.message?.message_id;
+
                 switch (true) {
+                    // ─── Navigation (edit menu in-place) ─────────
+                    case data === 'nav_menu':
+                        await this.sendMainMenu(chatId, undefined, messageId);
+                        break;
+                    case data === 'nav_activity':
+                        await this.sendActivitySubMenu(chatId, messageId);
+                        break;
+                    case data === 'nav_whales':
+                        await this.sendWhalesSubMenu(chatId, messageId);
+                        break;
+                    case data === 'nav_analytics':
+                        await this.sendAnalyticsSubMenu(chatId, messageId);
+                        break;
+                    case data === 'nav_settings':
+                        await this.sendSettingsSubMenu(chatId, messageId);
+                        break;
+                    case data === 'nav_help':
+                        await this.sendHelp(chatId);
+                        break;
+
+                    // ─── Data commands (send new message) ────────
                     case data === 'menu_status':
                         await this.sendStatusMessage(chatId);
                         break;
@@ -429,6 +426,12 @@ export class TelegramCommandHandler {
                         break;
                     case data === 'menu_insights':
                         await this.sendInsights(chatId, 7);
+                        break;
+                    case data === 'menu_whales':
+                        await this.sendWhaleWallets(chatId, 7, 7);
+                        break;
+                    case data === 'menu_profits':
+                        await this.sendProfitWallets(chatId, 7, 7);
                         break;
                     case data === 'menu_smartmoney':
                         await this.sendSmartMoney(chatId, 7);
@@ -463,33 +466,82 @@ export class TelegramCommandHandler {
         });
     }
 
-    // ─── Interactive Menu ────────────────────────────────────────────
+    // ─── Navigation Helpers ──────────────────────────────────────────
 
-    private async sendMainMenu(chatId: number, title?: string): Promise<void> {
-        const isSubscribed = await this.subscriptionRepository.isSubscribed(String(chatId));
-
-        const text = title || '🐋 <b>What Whales Do</b>\n\nWhat would you like to see?';
+    /**
+     * Send a message with contextual navigation buttons and a persistent "Menu" button.
+     */
+    private async sendWithNav(
+        chatId: number,
+        text: string,
+        contextButtons?: TelegramBot.InlineKeyboardButton[][],
+        extraOpts?: Partial<TelegramBot.SendMessageOptions>,
+    ): Promise<void> {
+        const menuRow: TelegramBot.InlineKeyboardButton[] = [
+            { text: '🏠 Menu', callback_data: 'nav_menu' },
+        ];
         const keyboard = {
             inline_keyboard: [
+                ...(contextButtons ?? []),
+                menuRow,
+            ],
+        };
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            ...extraOpts,
+            reply_markup: keyboard as any,
+        });
+    }
+
+    /**
+     * Edit an existing message in place (for menu/sub-menu navigation),
+     * falling back to a new message if the edit fails.
+     */
+    private async editOrSendMenu(
+        chatId: number,
+        messageId: number | undefined,
+        text: string,
+        keyboard: TelegramBot.InlineKeyboardMarkup,
+    ): Promise<void> {
+        if (messageId) {
+            try {
+                await this.bot.editMessageText(text, {
+                    chat_id: chatId,
+                    message_id: messageId,
+                    parse_mode: 'HTML',
+                    reply_markup: keyboard as any,
+                });
+                return;
+            } catch {
+                // Fall through to sendMessage if edit fails
+            }
+        }
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            reply_markup: keyboard as any,
+        });
+    }
+
+    // ─── Interactive Menu ────────────────────────────────────────────
+
+    private async sendMainMenu(chatId: number, title?: string, messageId?: number): Promise<void> {
+        const isSubscribed = await this.subscriptionRepository.isSubscribed(String(chatId));
+
+        const text = title || '🐋 <b>What Whales Do</b>\n\nSelect a category to explore:';
+        const keyboard: TelegramBot.InlineKeyboardMarkup = {
+            inline_keyboard: [
                 [
-                    { text: '🟢 Recent Buys', callback_data: 'menu_buys' },
-                    { text: '🔴 Recent Sells', callback_data: 'menu_sells' },
+                    { text: '📊 Activity', callback_data: 'nav_activity' },
+                    { text: '🐋 Whales', callback_data: 'nav_whales' },
                 ],
                 [
-                    { text: '🏆 Top Transactions', callback_data: 'menu_top' },
-                    { text: '📋 All Recent', callback_data: 'menu_recent' },
+                    { text: '🧠 Analytics', callback_data: 'nav_analytics' },
+                    { text: '⚙️ Settings', callback_data: 'nav_settings' },
                 ],
                 [
-                    { text: '🧠 Insights', callback_data: 'menu_insights' },
-                    { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
-                ],
-                [
-                    { text: '🐋 Whale Moves', callback_data: 'menu_moves' },
-                    { text: '🔬 Alpha Scanner', callback_data: 'menu_alpha' },
-                ],
-                [
-                    { text: '📊 Status', callback_data: 'menu_status' },
-                    { text: '💳 Plan', callback_data: 'menu_plan' },
+                    { text: '📈 Status', callback_data: 'menu_status' },
+                    { text: '❓ Help', callback_data: 'nav_help' },
                 ],
                 [
                     isSubscribed
@@ -499,10 +551,129 @@ export class TelegramCommandHandler {
             ],
         };
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            reply_markup: keyboard as any,
-        });
+        await this.editOrSendMenu(chatId, messageId, text, keyboard);
+    }
+
+    // ─── Sub-Menus ───────────────────────────────────────────────────
+
+    private async sendActivitySubMenu(chatId: number, messageId?: number): Promise<void> {
+        const text =
+            '📊 <b>Activity</b>\n\n' +
+            'View recent trading activity:';
+        const keyboard: TelegramBot.InlineKeyboardMarkup = {
+            inline_keyboard: [
+                [
+                    { text: '🟢 Recent Buys', callback_data: 'menu_buys' },
+                    { text: '🔴 Recent Sells', callback_data: 'menu_sells' },
+                ],
+                [
+                    { text: '📋 All Recent', callback_data: 'menu_recent' },
+                    { text: '🏆 Top (24h)', callback_data: 'menu_top' },
+                ],
+                [{ text: '◀️ Back', callback_data: 'nav_menu' }],
+            ],
+        };
+        await this.editOrSendMenu(chatId, messageId, text, keyboard);
+    }
+
+    private async sendWhalesSubMenu(chatId: number, messageId?: number): Promise<void> {
+        const text =
+            '🐋 <b>Whale Intelligence</b>\n\n' +
+            'Explore whale wallets and movements:';
+        const keyboard: TelegramBot.InlineKeyboardMarkup = {
+            inline_keyboard: [
+                [
+                    { text: '🐋 Whale Wallets', callback_data: 'menu_whales' },
+                    { text: '🌊 Whale Moves', callback_data: 'menu_moves' },
+                ],
+                [
+                    { text: '💸 Profit Wallets', callback_data: 'menu_profits' },
+                ],
+                [{ text: '◀️ Back', callback_data: 'nav_menu' }],
+            ],
+        };
+        await this.editOrSendMenu(chatId, messageId, text, keyboard);
+    }
+
+    private async sendAnalyticsSubMenu(chatId: number, messageId?: number): Promise<void> {
+        const text =
+            '🧠 <b>Analytics</b>\n\n' +
+            'Deep analysis and alpha signals:';
+        const keyboard: TelegramBot.InlineKeyboardMarkup = {
+            inline_keyboard: [
+                [
+                    { text: '🧠 Insights', callback_data: 'menu_insights' },
+                    { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
+                ],
+                [
+                    { text: '🔬 Alpha Scanner', callback_data: 'menu_alpha' },
+                ],
+                [{ text: '◀️ Back', callback_data: 'nav_menu' }],
+            ],
+        };
+        await this.editOrSendMenu(chatId, messageId, text, keyboard);
+    }
+
+    private async sendSettingsSubMenu(chatId: number, messageId?: number): Promise<void> {
+        const isSubscribed = await this.subscriptionRepository.isSubscribed(String(chatId));
+        const text =
+            '⚙️ <b>Settings</b>\n\n' +
+            'Manage your subscription and preferences:';
+        const keyboard: TelegramBot.InlineKeyboardMarkup = {
+            inline_keyboard: [
+                [
+                    { text: '💳 My Plan', callback_data: 'menu_plan' },
+                ],
+                [
+                    isSubscribed
+                        ? { text: '🔕 Unsubscribe', callback_data: 'menu_unsubscribe' }
+                        : { text: '🔔 Subscribe', callback_data: 'menu_subscribe' },
+                ],
+                [{ text: '◀️ Back', callback_data: 'nav_menu' }],
+            ],
+        };
+        await this.editOrSendMenu(chatId, messageId, text, keyboard);
+    }
+
+    // ─── Help ─────────────────────────────────────────────────────────
+
+    private async sendHelp(chatId: number): Promise<void> {
+        const helpText =
+            `🐋 <b>What Whales Do</b> — Command Reference\n\n` +
+            `<b>Alerts</b>\n` +
+            `/subscribe — Subscribe to whale alerts\n` +
+            `/unsubscribe — Stop receiving alerts\n\n` +
+            `<b>Plan &amp; Preferences</b>\n` +
+            `/plan — Show your plan access and trial/payment status\n` +
+            `/setmin &lt;usd&gt; — Minimum alert size for your chat\n` +
+            `/setquality &lt;0-100&gt; — Minimum confidence score\n\n` +
+            `<b>Explore</b>\n` +
+            `/recent — Last 5 large transactions\n` +
+            `/buys — Recent large buys\n` +
+            `/sells — Recent large sells\n` +
+            `/top — Top 5 biggest transactions (24h)\n` +
+            `/insights [days] — Whale + profit dashboard\n` +
+            `/whales [days] — Real whale wallets (bot-filtered)\n` +
+            `/profits [days] — High-profit wallets\n` +
+            `/wallet &lt;address&gt; — Lookup a wallet's history\n\n` +
+            `<b>Advanced Reports</b>\n` +
+            `/smartmoney [days] — Smart money consensus\n` +
+            `/token &lt;symbol&gt; [days] — Token deep dive\n` +
+            `/moves [hours] — Real-time whale moves\n` +
+            `/alpha [days] — Alpha token scanner\n\n` +
+            `<b>Info</b>\n` +
+            `/status — Bot uptime &amp; stats\n` +
+            `/menu — Interactive menu\n` +
+            `/help — This message\n\n` +
+            `<i>Tip: Use /menu to navigate interactively.</i>`;
+
+        await this.sendWithNav(chatId, helpText, [
+            [
+                { text: '📊 Activity', callback_data: 'nav_activity' },
+                { text: '🐋 Whales', callback_data: 'nav_whales' },
+                { text: '🧠 Analytics', callback_data: 'nav_analytics' },
+            ],
+        ]);
     }
 
     // ─── Message Builders ────────────────────────────────────────────
@@ -530,7 +701,13 @@ export class TelegramCommandHandler {
             `🎯  Alert-eligible chats: <b>${eligibleSubs.length}</b>\n\n` +
             `${planLine}`;
 
-        await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '📊 Activity', callback_data: 'nav_activity' },
+                { text: '🐋 Whales', callback_data: 'nav_whales' },
+                { text: '🧠 Analytics', callback_data: 'nav_analytics' },
+            ],
+        ]);
     }
 
     private hasAlertAccess(subscription: SubscriptionEntity | null | undefined): boolean {
@@ -617,13 +794,13 @@ export class TelegramCommandHandler {
 
         if (!subscription) {
             const monthlyPrice = (this.premiumConfig.priceCents / 100).toFixed(2);
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `💳 <b>Single Plan</b>\n\n` +
                 `Price: <b>${monthlyPrice} ${escapeHtml(this.premiumConfig.currency)}</b> every <b>${this.premiumConfig.periodDays} days</b>\n` +
                 `Trial: <b>${this.premiumConfig.trialDays} days</b>\n\n` +
                 `Use /subscribe to start your trial.`,
-                { parse_mode: 'HTML' }
+                [[{ text: '⚙️ Settings', callback_data: 'nav_settings' }]],
             );
             return;
         }
@@ -649,20 +826,28 @@ export class TelegramCommandHandler {
             `${paymentHint}` +
             `Use /setmin and /setquality to customize signal quality.`;
 
-        await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+        await this.sendWithNav(chatId, text, [
+            [{ text: '⚙️ Settings', callback_data: 'nav_settings' }],
+        ]);
     }
 
     private async sendRecentTransactions(chatId: number, count: number): Promise<void> {
         const txs = await this.transactionRepository.getRecent(count);
 
         if (txs.length === 0) {
-            await this.bot.sendMessage(chatId, 'No transactions recorded yet.');
+            await this.sendWithNav(chatId, 'No transactions recorded yet.');
             return;
         }
 
         const header = `📋 <b>Last ${txs.length} Transaction${txs.length > 1 ? 's' : ''}</b>\n`;
         const lines = txs.map((t) => this.formatTransactionLine(t));
-        await this.bot.sendMessage(chatId, header + '\n' + lines.join('\n\n'), { parse_mode: 'HTML', disable_web_page_preview: true });
+        await this.sendWithNav(chatId, header + '\n' + lines.join('\n\n'), [
+            [
+                { text: '🟢 Buys', callback_data: 'menu_buys' },
+                { text: '🔴 Sells', callback_data: 'menu_sells' },
+                { text: '🏆 Top', callback_data: 'menu_top' },
+            ],
+        ]);
     }
 
     private async sendFilteredTransactions(chatId: number, type: 'BUY' | 'SELL', count: number): Promise<void> {
@@ -671,14 +856,17 @@ export class TelegramCommandHandler {
 
         if (filtered.length === 0) {
             const emoji = type === 'BUY' ? '🟢' : '🔴';
-            await this.bot.sendMessage(chatId, `${emoji} No recent ${type.toLowerCase()}s found.`);
+            await this.sendWithNav(chatId, `${emoji} No recent ${type.toLowerCase()}s found.`);
             return;
         }
 
         const emoji = type === 'BUY' ? '🟢' : '🔴';
         const header = `${emoji} <b>Recent Large ${type === 'BUY' ? 'Buys' : 'Sells'}</b>\n`;
         const lines = filtered.map((t) => this.formatTransactionLine(t));
-        await this.bot.sendMessage(chatId, header + '\n' + lines.join('\n\n'), { parse_mode: 'HTML', disable_web_page_preview: true });
+        const navButtons = type === 'BUY'
+            ? [{ text: '🔴 Sells', callback_data: 'menu_sells' }, { text: '🏆 Top', callback_data: 'menu_top' }, { text: '📋 Recent', callback_data: 'menu_recent' }]
+            : [{ text: '🟢 Buys', callback_data: 'menu_buys' }, { text: '🏆 Top', callback_data: 'menu_top' }, { text: '📋 Recent', callback_data: 'menu_recent' }];
+        await this.sendWithNav(chatId, header + '\n' + lines.join('\n\n'), [navButtons]);
     }
 
     private async sendTopTransactions(chatId: number, count: number): Promise<void> {
@@ -687,7 +875,7 @@ export class TelegramCommandHandler {
         const sorted = txs.sort((a, b) => b.amountUsd - a.amountUsd).slice(0, count);
 
         if (sorted.length === 0) {
-            await this.bot.sendMessage(chatId, '🏆 No large transactions in the last 24 hours.');
+            await this.sendWithNav(chatId, '🏆 No large transactions in the last 24 hours.');
             return;
         }
 
@@ -696,7 +884,13 @@ export class TelegramCommandHandler {
             const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`;
             return `${medal} ${this.formatTransactionLine(t)}`;
         });
-        await this.bot.sendMessage(chatId, header + '\n' + lines.join('\n\n'), { parse_mode: 'HTML', disable_web_page_preview: true });
+        await this.sendWithNav(chatId, header + '\n' + lines.join('\n\n'), [
+            [
+                { text: '🟢 Buys', callback_data: 'menu_buys' },
+                { text: '🔴 Sells', callback_data: 'menu_sells' },
+                { text: '📋 Recent', callback_data: 'menu_recent' },
+            ],
+        ]);
     }
 
     private async sendInsights(chatId: number, days: number): Promise<void> {
@@ -707,7 +901,7 @@ export class TelegramCommandHandler {
         });
 
         if (report.scannedTransactions === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🧠 No data in the last ${days} day(s). Try again later after more transactions are collected.`
             );
@@ -793,10 +987,13 @@ export class TelegramCommandHandler {
             `<b>Top Profit Tokens</b>\n<pre>${escapeHtml(tokensTable)}</pre>\n\n` +
             `<b>Actionable Readout</b>\n${notes.join('\n')}\n• Educational only, not financial advice.`;
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-        });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
+                { text: '🔬 Alpha', callback_data: 'menu_alpha' },
+                { text: '🐋 Whales', callback_data: 'menu_whales' },
+            ],
+        ]);
     }
 
     private async sendWhaleWallets(chatId: number, days: number, count: number): Promise<void> {
@@ -807,7 +1004,7 @@ export class TelegramCommandHandler {
         });
 
         if (report.topWhales.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🐋 No qualifying real whale wallets found in the last ${days} day(s).`
             );
@@ -856,7 +1053,13 @@ export class TelegramCommandHandler {
             `<i>✅ Verified: ${verifiedCount}/${report.topWhales.length} — ❓ = unverified or new</i>\n\n` +
             lines.join('\n');
 
-        await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '💸 Profits', callback_data: 'menu_profits' },
+                { text: '🌊 Moves', callback_data: 'menu_moves' },
+                { text: '🧠 Insights', callback_data: 'menu_insights' },
+            ],
+        ]);
     }
 
     private async sendProfitWallets(chatId: number, days: number, count: number): Promise<void> {
@@ -867,7 +1070,7 @@ export class TelegramCommandHandler {
         });
 
         if (report.topProfitWallets.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `💸 No qualifying high-profit wallets found in the last ${days} day(s).`
             );
@@ -892,7 +1095,13 @@ export class TelegramCommandHandler {
             `<pre>${escapeHtml(table)}</pre>\n` +
             `<i>Realized PnL is estimated from tracked SOL-paired swaps only.</i>`;
 
-        await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🐋 Whales', callback_data: 'menu_whales' },
+                { text: '🌊 Moves', callback_data: 'menu_moves' },
+                { text: '🧠 Insights', callback_data: 'menu_insights' },
+            ],
+        ]);
     }
 
     // ─── Smart Money Consensus ──────────────────────────────────────
@@ -905,11 +1114,10 @@ export class TelegramCommandHandler {
         });
 
         if (report.tokens.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🧬 No smart money consensus found in the last ${days} day(s).\n` +
                 `<i>Need at least 2 profitable non-bot wallets converging on the same token.</i>`,
-                { parse_mode: 'HTML' },
             );
             return;
         }
@@ -944,10 +1152,13 @@ export class TelegramCommandHandler {
             tokenLines.join('\n\n') +
             `\n\n<i>Conviction: buy/sell flow ratio among smart wallets. Not financial advice.</i>`;
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-        });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🧠 Insights', callback_data: 'menu_insights' },
+                { text: '🔬 Alpha', callback_data: 'menu_alpha' },
+                { text: '🐋 Whales', callback_data: 'menu_whales' },
+            ],
+        ]);
     }
 
     // ─── Token Deep Dive ────────────────────────────────────────────
@@ -961,11 +1172,10 @@ export class TelegramCommandHandler {
         });
 
         if (!report) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🔎 No tracked activity found for <b>${escapeHtml(tokenQuery)}</b> in the last ${days} day(s).\n` +
                 `<i>Try a different symbol or token address.</i>`,
-                { parse_mode: 'HTML' },
             );
             return;
         }
@@ -1019,10 +1229,12 @@ export class TelegramCommandHandler {
             walletsSection +
             `\n\n<i>Based on tracked SOL-paired swaps only. Not financial advice.</i>`;
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-        });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
+                { text: '🔬 Alpha', callback_data: 'menu_alpha' },
+            ],
+        ]);
     }
 
     // ─── Whale Moves ────────────────────────────────────────────────
@@ -1035,11 +1247,10 @@ export class TelegramCommandHandler {
         });
 
         if (report.moves.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🐋 No whale moves detected in the last ${hours} hour(s).\n` +
                 `<i>Try widening the window: /moves 12 or /moves 24</i>`,
-                { parse_mode: 'HTML' },
             );
             return;
         }
@@ -1069,10 +1280,13 @@ export class TelegramCommandHandler {
                 ? `\n\n<i>Showing ${report.moves.length} of ${report.totalMoves} moves.</i>`
                 : '');
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-        });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🐋 Whales', callback_data: 'menu_whales' },
+                { text: '💸 Profits', callback_data: 'menu_profits' },
+                { text: '🧠 Insights', callback_data: 'menu_insights' },
+            ],
+        ]);
     }
 
     // ─── Alpha Scanner ──────────────────────────────────────────────
@@ -1085,11 +1299,10 @@ export class TelegramCommandHandler {
         });
 
         if (report.alphaTokens.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `🔬 No alpha signals detected in the last ${days} day(s).\n` +
                 `<i>Need smart money accumulating tokens with low wallet counts.</i>`,
-                { parse_mode: 'HTML' },
             );
             return;
         }
@@ -1127,10 +1340,12 @@ export class TelegramCommandHandler {
             `🔥 Accelerating buys  📈 Steady  ➡️ Flat\n` +
             `<i>Alpha = smart money concentration + buy momentum + exclusivity. Not financial advice.</i>`;
 
-        await this.bot.sendMessage(chatId, text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-        });
+        await this.sendWithNav(chatId, text, [
+            [
+                { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
+                { text: '🧠 Insights', callback_data: 'menu_insights' },
+            ],
+        ]);
     }
 
     private getDataSpanHours(report: WalletInsightsReport): number {
@@ -1343,11 +1558,10 @@ export class TelegramCommandHandler {
         const txs = await this.transactionRepository.getByWallet(address, 10);
 
         if (txs.length === 0) {
-            await this.bot.sendMessage(
+            await this.sendWithNav(
                 chatId,
                 `👛 No recorded transactions for <code>${escapeHtml(truncateAddress(address, 6))}</code>\n\n` +
                 `<a href="${getSolscanWalletUrl(address)}">View on Solscan</a>`,
-                { parse_mode: 'HTML', disable_web_page_preview: true },
             );
             return;
         }
@@ -1403,17 +1617,13 @@ export class TelegramCommandHandler {
 
         const lines = txs.slice(0, 5).map((t) => this.formatTransactionLine(t));
 
-        const keyboard = {
-            inline_keyboard: [[
-                { text: '🔗 View on Solscan', url: getSolscanWalletUrl(address) },
-            ]],
-        };
-
-        await this.bot.sendMessage(chatId, header + '\n' + lines.join('\n\n'), {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-            reply_markup: keyboard as any,
-        });
+        await this.sendWithNav(chatId, header + '\n' + lines.join('\n\n'), [
+            [{ text: '🔗 View on Solscan', url: getSolscanWalletUrl(address) }],
+            [
+                { text: '🐋 Whales', callback_data: 'menu_whales' },
+                { text: '📋 Recent', callback_data: 'menu_recent' },
+            ],
+        ]);
     }
 
     // ─── Formatting Helpers ──────────────────────────────────────────
@@ -1452,9 +1662,11 @@ export class TelegramCommandHandler {
         });
 
         this.onSubscriptionChange?.();
-        await this.bot.sendMessage(chatId, `🔔 Subscription active.\n${this.formatPlanStatusLine(subscription)}`, {
-            parse_mode: 'HTML',
-        });
+        await this.sendWithNav(
+            chatId,
+            `🔔 Subscription active.\n${this.formatPlanStatusLine(subscription)}`,
+            [[{ text: '⚙️ Settings', callback_data: 'nav_settings' }]],
+        );
     }
 
     private async handleUnsubscribeCallback(chatId: number): Promise<void> {
@@ -1463,9 +1675,13 @@ export class TelegramCommandHandler {
         this.onSubscriptionChange?.();
 
         if (unsubscribed) {
-            await this.bot.sendMessage(chatId, '🔕 Unsubscribed. Use /subscribe to re-enable.');
+            await this.sendWithNav(chatId, '🔕 Unsubscribed. Use /subscribe to re-enable.', [
+                [{ text: '🔔 Re-subscribe', callback_data: 'menu_subscribe' }],
+            ]);
         } else {
-            await this.bot.sendMessage(chatId, 'You weren\'t subscribed.');
+            await this.sendWithNav(chatId, 'You weren\'t subscribed.', [
+                [{ text: '🔔 Subscribe', callback_data: 'menu_subscribe' }],
+            ]);
         }
     }
 
