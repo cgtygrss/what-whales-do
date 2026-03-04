@@ -16,6 +16,7 @@ import {
     AlertType,
     WhaleEntity,
     AlertQualityMetadata,
+    TransactionEntity,
 } from '../../shared/types';
 import { Transaction } from '../entities/transaction.entity';
 import {
@@ -290,6 +291,35 @@ export class ProcessTransactionsUseCase
                 walletWhaleScore = whale.score;
                 whaleReputationScore = Math.min(30, (whale.score / 100) * 30);
                 reasons.push(`Known whale wallet (score ${whale.score})`);
+
+                // Boost confidence for verified non-bot whales
+                if (whale.isVerifiedWhale) {
+                    whaleReputationScore += 10;
+                    reasons.push('Verified non-bot whale');
+                }
+
+                // Boost for profitable tracked whales
+                if (whale.realizedPnlUsd && whale.realizedPnlUsd > 10_000) {
+                    whaleReputationScore += 5;
+                    reasons.push(`Profitable whale (+${Math.round(whale.realizedPnlUsd).toLocaleString('en-US')} USD realized)`);
+                }
+
+                // Penalize likely bot wallets
+                if (whale.botScore !== undefined && whale.botScore >= 60) {
+                    whaleReputationScore = Math.max(0, whaleReputationScore - 15);
+                    reasons.push(`Likely bot (bot score ${whale.botScore})`);
+                }
+
+                // Boost for repeat verified appearances
+                if (whale.verifiedAppearances && whale.verifiedAppearances >= 3) {
+                    whaleReputationScore += 5;
+                    reasons.push(`Repeat whale (${whale.verifiedAppearances} verified appearances)`);
+                }
+
+                // Add behavioral context
+                if (whale.behaviorTag) {
+                    reasons.push(`Behavior: ${whale.behaviorTag}`);
+                }
             }
         }
 
@@ -316,9 +346,18 @@ export class ProcessTransactionsUseCase
         }
 
         try {
+            // Run lightweight bot detection on the wallet's recent history
+            const recentTxs = await this.transactionRepository.getByWallet(tx.walletAddress, 30);
+            const botAnalysis = this.analyzeBotLikelihood(recentTxs);
+            const behaviorTag = this.classifyWalletBehavior(recentTxs);
+            const pnlAnalysis = this.estimateWalletPnl(recentTxs);
+
             const existing = await this.whaleRepository.findByAddress(tx.walletAddress);
 
             if (existing) {
+                const isNowVerified = !botAnalysis.isLikelyBot
+                    && tx.amountUsd >= this.config.whaleThresholdUsd;
+
                 const updatedWhale: WhaleEntity = {
                     ...existing,
                     lastActivity: tx.timestamp,
@@ -332,7 +371,36 @@ export class ProcessTransactionsUseCase
                         Math.max(existing.largestTransactionSol, tx.amountSol)
                     ),
                     isTracked: true,
+                    botScore: botAnalysis.botScore,
+                    isVerifiedWhale: existing.isVerifiedWhale || isNowVerified,
+                    behaviorTag,
+                    realizedPnlUsd: pnlAnalysis.realizedPnlUsd,
+                    winRate: pnlAnalysis.winRate,
+                    verifiedAppearances: (existing.verifiedAppearances ?? 0)
+                        + (isNowVerified ? 1 : 0),
+                    lastAnalyzedAt: new Date(),
                 };
+
+                // Auto-tag based on behavior
+                const tags = new Set(existing.tags);
+                tags.add('auto-detected');
+                if (isNowVerified) {
+                    tags.add('verified-whale');
+                    tags.delete('unverified');
+                }
+                if (botAnalysis.isLikelyBot) {
+                    tags.add('likely-bot');
+                } else {
+                    tags.delete('likely-bot');
+                    tags.add('human-likely');
+                }
+                if (pnlAnalysis.realizedPnlUsd > 50_000) {
+                    tags.add('high-profit');
+                }
+                if (behaviorTag) {
+                    tags.add(behaviorTag);
+                }
+                updatedWhale.tags = Array.from(tags);
 
                 const savedWhale = await this.whaleRepository.save(updatedWhale);
 
@@ -350,7 +418,26 @@ export class ProcessTransactionsUseCase
                     })
                 );
 
+                if (isNowVerified && !existing.isVerifiedWhale) {
+                    logger.info(
+                        `✅ Whale ${tx.walletAddress.slice(0, 8)}... promoted to verified (bot=${botAnalysis.botScore}, behavior=${behaviorTag})`
+                    );
+                }
+
                 return undefined;
+            }
+
+            // New wallet — only track as verified if non-bot
+            const isVerified = !botAnalysis.isLikelyBot;
+
+            const initialTags = ['auto-detected'];
+            if (isVerified) {
+                initialTags.push('verified-whale', 'human-likely');
+            } else {
+                initialTags.push('likely-bot', 'unverified');
+            }
+            if (behaviorTag) {
+                initialTags.push(behaviorTag);
             }
 
             const whale: WhaleEntity = {
@@ -363,10 +450,17 @@ export class ProcessTransactionsUseCase
                 largestTransactionSol: tx.amountSol,
                 balanceSol: 0,
                 balanceUsd: 0,
-                tags: ['auto-detected'],
+                tags: initialTags,
                 score: this.calculateWhaleScore(tx.amountUsd, 1, tx.amountSol),
                 isTracked: true,
                 notes: '',
+                botScore: botAnalysis.botScore,
+                isVerifiedWhale: isVerified,
+                behaviorTag,
+                realizedPnlUsd: pnlAnalysis.realizedPnlUsd,
+                winRate: pnlAnalysis.winRate,
+                verifiedAppearances: isVerified ? 1 : 0,
+                lastAnalyzedAt: new Date(),
             };
 
             const savedWhale = await this.whaleRepository.save(whale);
@@ -386,7 +480,10 @@ export class ProcessTransactionsUseCase
                 })
             );
 
-            logger.info(`🐋 Registered whale wallet ${tx.walletAddress.slice(0, 8)}...`);
+            const statusLabel = isVerified ? '✅ verified' : '🤖 unverified (likely bot)';
+            logger.info(
+                `🐋 Registered whale ${tx.walletAddress.slice(0, 8)}... [${statusLabel}, bot=${botAnalysis.botScore}, behavior=${behaviorTag}]`
+            );
 
             return tx.walletAddress;
         } catch (error) {
@@ -395,11 +492,237 @@ export class ProcessTransactionsUseCase
         }
     }
 
+    /**
+     * Lightweight bot detection based on a wallet's recent transaction history.
+     * Returns a bot score (0-100) and a boolean classification.
+     */
+    private analyzeBotLikelihood(transactions: TransactionEntity[]): {
+        botScore: number;
+        isLikelyBot: boolean;
+    } {
+        if (transactions.length < 2) {
+            return { botScore: 0, isLikelyBot: false };
+        }
+
+        const ordered = [...transactions].sort(
+            (a, b) => a.timestamp.getTime() - b.timestamp.getTime()
+        );
+
+        let smallTradeCount = 0;
+        const intervals: number[] = [];
+        let prevMs: number | null = null;
+        let buyCount = 0;
+        let sellCount = 0;
+        const tokenSet = new Set<string>();
+        let totalVolumeUsd = 0;
+
+        for (const tx of ordered) {
+            totalVolumeUsd += tx.amountUsd;
+            if (tx.amountUsd < 10_000) {
+                smallTradeCount++;
+            }
+            if (tx.type === 'BUY') buyCount++;
+            if (tx.type === 'SELL') sellCount++;
+
+            if (tx.tokenMint) tokenSet.add(tx.tokenMint);
+            if (tx.fromToken && tx.fromToken.mint !== 'So11111111111111111111111111111111111111112') {
+                tokenSet.add(tx.fromToken.mint);
+            }
+            if (tx.toToken && tx.toToken.mint !== 'So11111111111111111111111111111111111111112') {
+                tokenSet.add(tx.toToken.mint);
+            }
+
+            const ms = tx.timestamp.getTime();
+            if (prevMs !== null) {
+                const intervalMin = (ms - prevMs) / (1000 * 60);
+                if (intervalMin > 0) {
+                    intervals.push(intervalMin);
+                }
+            }
+            prevMs = ms;
+        }
+
+        const txCount = ordered.length;
+        const avgTxUsd = txCount > 0 ? totalVolumeUsd / txCount : 0;
+
+        // Frequency score: many transactions = more bot-like
+        const frequencyScore = Math.min(35, (txCount / 30) * 35);
+
+        // Small trade ratio
+        const smallRatio = txCount > 0 ? smallTradeCount / txCount : 0;
+        const smallTradeScore = smallRatio * 20;
+
+        // Token concentration: bots often spam 1-2 tokens
+        const concentrationScore =
+            tokenSet.size <= 2 && txCount >= 12 ? 15
+            : tokenSet.size <= 3 && txCount >= 20 ? 10
+            : 0;
+
+        // Timing regularity (low coefficient of variation = machine-like)
+        let regularityScore = 0;
+        if (intervals.length >= 4) {
+            const mean = intervals.reduce((s, v) => s + v, 0) / intervals.length;
+            if (mean > 0) {
+                const variance = intervals.reduce((s, v) => s + (v - mean) ** 2, 0) / intervals.length;
+                const cv = Math.sqrt(variance) / mean;
+                if (cv < 0.35) regularityScore = 20;
+                else if (cv < 0.6) regularityScore = 10;
+            }
+        }
+
+        // Buy/sell churn
+        const buySellBalance = buyCount > 0 && sellCount > 0
+            ? Math.min(buyCount, sellCount) / Math.max(buyCount, sellCount)
+            : 0;
+        const churnScore = buySellBalance >= 0.8 && txCount >= 20 ? 10 : 0;
+
+        // Large average transaction size is anti-bot
+        const sizePenalty = avgTxUsd >= 40_000 ? -15 : avgTxUsd >= 20_000 ? -7 : 0;
+
+        const botScore = Math.max(0, Math.min(100, Math.round(
+            frequencyScore + smallTradeScore + concentrationScore
+            + regularityScore + churnScore + sizePenalty
+        )));
+
+        return { botScore, isLikelyBot: botScore >= 60 };
+    }
+
+    /**
+     * Classify wallet behavior from transaction patterns.
+     */
+    private classifyWalletBehavior(
+        transactions: TransactionEntity[]
+    ): WhaleEntity['behaviorTag'] {
+        if (transactions.length < 3) {
+            return 'mixed';
+        }
+
+        let buyVolume = 0;
+        let sellVolume = 0;
+        let buyCount = 0;
+        let sellCount = 0;
+        const tokensBought = new Set<string>();
+        const tokensSold = new Set<string>();
+
+        for (const tx of transactions) {
+            if (tx.type === 'BUY') {
+                buyVolume += tx.amountUsd;
+                buyCount++;
+                if (tx.tokenMint) tokensBought.add(tx.tokenMint);
+                if (tx.toToken?.mint) tokensBought.add(tx.toToken.mint);
+            } else if (tx.type === 'SELL') {
+                sellVolume += tx.amountUsd;
+                sellCount++;
+                if (tx.tokenMint) tokensSold.add(tx.tokenMint);
+                if (tx.fromToken?.mint) tokensSold.add(tx.fromToken.mint);
+            }
+        }
+
+        const totalVolume = buyVolume + sellVolume;
+        if (totalVolume <= 0) {
+            return 'mixed';
+        }
+
+        const buyRatio = buyVolume / totalVolume;
+        const sellRatio = sellVolume / totalVolume;
+
+        // Flipper: rapid buy+sell on same tokens with many closed round trips
+        const overlapTokens = [...tokensBought].filter(t => tokensSold.has(t));
+        const roundTripRatio = overlapTokens.length / Math.max(1, tokensBought.size + tokensSold.size);
+        if (roundTripRatio >= 0.5 && buyCount >= 3 && sellCount >= 3) {
+            return 'flipper';
+        }
+
+        // Strong accumulator
+        if (buyRatio >= 0.75) {
+            return 'accumulator';
+        }
+
+        // Strong distributor
+        if (sellRatio >= 0.75) {
+            return 'distributor';
+        }
+
+        // Diamond hands: holds positions long without selling
+        if (buyCount >= 3 && sellCount <= 1) {
+            return 'diamond-hands';
+        }
+
+        return 'mixed';
+    }
+
+    /**
+     * Estimate realized PnL and win rate from a wallet's transaction history.
+     * Lightweight version using FIFO matching on SOL-paired swap legs.
+     */
+    private estimateWalletPnl(transactions: TransactionEntity[]): {
+        realizedPnlUsd: number;
+        winRate: number;
+    } {
+        const ordered = [...transactions].sort(
+            (a, b) => a.timestamp.getTime() - b.timestamp.getTime()
+        );
+
+        const positions = new Map<string, { quantity: number; costUsd: number }>();
+        let closedTrades = 0;
+        let winningTrades = 0;
+        let realizedPnlUsd = 0;
+
+        for (const tx of ordered) {
+            const fromToken = tx.fromToken;
+            const toToken = tx.toToken;
+            if (!fromToken || !toToken || tx.amountUsd <= 0) continue;
+
+            const solMint = 'So11111111111111111111111111111111111111112';
+            const isSolFrom = fromToken.mint === solMint || fromToken.symbol?.toUpperCase() === 'SOL';
+            const isSolTo = toToken.mint === solMint || toToken.symbol?.toUpperCase() === 'SOL';
+
+            if (isSolFrom && !isSolTo && toToken.amount > 0) {
+                // BUY
+                const pos = positions.get(toToken.mint) || { quantity: 0, costUsd: 0 };
+                pos.quantity += toToken.amount;
+                pos.costUsd += tx.amountUsd;
+                positions.set(toToken.mint, pos);
+            } else if (isSolTo && !isSolFrom && fromToken.amount > 0) {
+                // SELL
+                const pos = positions.get(fromToken.mint);
+                if (!pos || pos.quantity <= 0 || pos.costUsd <= 0) continue;
+
+                const matched = Math.min(fromToken.amount, pos.quantity);
+                if (matched <= 0) continue;
+
+                const avgCost = pos.costUsd / pos.quantity;
+                const tradePnl = (tx.amountUsd * (matched / fromToken.amount)) - (avgCost * matched);
+
+                realizedPnlUsd += tradePnl;
+                closedTrades++;
+                if (tradePnl > 0) winningTrades++;
+
+                pos.quantity -= matched;
+                pos.costUsd -= avgCost * matched;
+                if (pos.quantity <= 0.0000001 || pos.costUsd <= 0.01) {
+                    positions.delete(fromToken.mint);
+                }
+            }
+        }
+
+        return {
+            realizedPnlUsd,
+            winRate: closedTrades > 0 ? winningTrades / closedTrades : 0,
+        };
+    }
+
     private calculateWhaleScore(totalVolumeUsd: number, transactionCount: number, largestTransactionSol: number): number {
-        const volumeScore = Math.min(totalVolumeUsd / 100_000, 50);
-        const activityScore = Math.min(transactionCount * 2, 25);
-        const sizeScore = Math.min(largestTransactionSol / 100, 25);
-        return Math.round(volumeScore + activityScore + sizeScore);
+        // Volume component: logarithmic scale, caps at 50
+        const volumeScore = Math.min(50, Math.log10(Math.max(totalVolumeUsd, 1)) * 8.5);
+
+        // Activity component: rewards consistent activity but caps to avoid bot inflation
+        const activityScore = Math.min(20, Math.sqrt(transactionCount) * 4);
+
+        // Size component: rewards large individual transactions
+        const sizeScore = Math.min(30, (largestTransactionSol / 100) * 15);
+
+        return Math.round(Math.max(0, Math.min(100, volumeScore + activityScore + sizeScore)));
     }
 
     private cleanupCaches(): void {

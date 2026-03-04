@@ -16,6 +16,7 @@ import {
     ITelegramService,
     ITransactionRepository,
     ISubscriptionRepository,
+    IWhaleRepository,
     ITweetGenerator,
     IEventBus,
 } from './core/interfaces';
@@ -97,7 +98,8 @@ async function bootstrap(): Promise<void> {
                     container.resolve<ITweetGenerator>('tweetGenerator'),
                     twitterService,
                     config.telegram,
-                    config.premium
+                    config.premium,
+                    container.resolve<IWhaleRepository>('whaleRepository'),
                 );
 
                 // Wire up subscription change callback so ApplicationService

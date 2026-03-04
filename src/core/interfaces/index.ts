@@ -27,6 +27,12 @@ export interface IWhaleRepository {
     save(whale: WhaleEntity): Promise<WhaleEntity>;
     update(address: string, data: Partial<WhaleEntity>): Promise<WhaleEntity | null>;
     delete(address: string): Promise<boolean>;
+    /** Find verified (non-bot) whale wallets, sorted by score descending. */
+    getVerifiedWhales(limit: number): Promise<WhaleEntity[]>;
+    /** Find wallets with botScore below threshold (likely human). */
+    getNonBotWhales(maxBotScore: number, limit: number): Promise<WhaleEntity[]>;
+    /** Batch lookup by addresses — returns a Map for fast lookups. */
+    findByAddresses(addresses: string[]): Promise<Map<string, WhaleEntity>>;
 }
 
 export interface ITransactionRepository {

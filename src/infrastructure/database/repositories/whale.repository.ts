@@ -28,6 +28,13 @@ export class MongoWhaleRepository implements IWhaleRepository {
             score: doc.score,
             isTracked: doc.isTracked,
             notes: doc.notes,
+            botScore: (doc as any).botScore,
+            isVerifiedWhale: (doc as any).isVerifiedWhale,
+            behaviorTag: (doc as any).behaviorTag,
+            realizedPnlUsd: (doc as any).realizedPnlUsd,
+            winRate: (doc as any).winRate,
+            verifiedAppearances: (doc as any).verifiedAppearances,
+            lastAnalyzedAt: (doc as any).lastAnalyzedAt,
         };
     }
 
@@ -74,6 +81,13 @@ export class MongoWhaleRepository implements IWhaleRepository {
                 score: whale.score,
                 isTracked: whale.isTracked,
                 notes: whale.notes,
+                botScore: whale.botScore,
+                isVerifiedWhale: whale.isVerifiedWhale,
+                behaviorTag: whale.behaviorTag,
+                realizedPnlUsd: whale.realizedPnlUsd,
+                winRate: whale.winRate,
+                verifiedAppearances: whale.verifiedAppearances,
+                lastAnalyzedAt: whale.lastAnalyzedAt,
             });
             await existing.save();
             logger.debug(`Updated whale ${whale.address}`);
@@ -95,6 +109,13 @@ export class MongoWhaleRepository implements IWhaleRepository {
             score: whale.score,
             isTracked: whale.isTracked,
             notes: whale.notes,
+            botScore: whale.botScore,
+            isVerifiedWhale: whale.isVerifiedWhale,
+            behaviorTag: whale.behaviorTag,
+            realizedPnlUsd: whale.realizedPnlUsd,
+            winRate: whale.winRate,
+            verifiedAppearances: whale.verifiedAppearances,
+            lastAnalyzedAt: whale.lastAnalyzedAt,
         });
 
         await doc.save();
@@ -117,5 +138,41 @@ export class MongoWhaleRepository implements IWhaleRepository {
     async delete(address: string): Promise<boolean> {
         const result = await WhaleModel.deleteOne({ address });
         return result.deletedCount > 0;
+    }
+
+    async getVerifiedWhales(limit: number): Promise<WhaleEntity[]> {
+        const docs = await WhaleModel.find({
+            isVerifiedWhale: true,
+            isTracked: true,
+        })
+            .sort({ score: -1 })
+            .limit(limit);
+        return docs.map(doc => this.toEntity(doc));
+    }
+
+    async getNonBotWhales(maxBotScore: number, limit: number): Promise<WhaleEntity[]> {
+        const docs = await WhaleModel.find({
+            isTracked: true,
+            $or: [
+                { botScore: { $lte: maxBotScore } },
+                { botScore: { $exists: false } },
+            ],
+        })
+            .sort({ score: -1 })
+            .limit(limit);
+        return docs.map(doc => this.toEntity(doc));
+    }
+
+    async findByAddresses(addresses: string[]): Promise<Map<string, WhaleEntity>> {
+        if (addresses.length === 0) {
+            return new Map();
+        }
+
+        const docs = await WhaleModel.find({ address: { $in: addresses } });
+        const result = new Map<string, WhaleEntity>();
+        for (const doc of docs) {
+            result.set(doc.address, this.toEntity(doc));
+        }
+        return result;
     }
 }

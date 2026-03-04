@@ -52,6 +52,20 @@ export interface WhaleEntity {
     score: number;
     isTracked: boolean;
     notes?: string;
+    /** Bot detection score (0-100). Lower = more human-like. */
+    botScore?: number;
+    /** Whether this wallet has been verified as a non-bot whale. */
+    isVerifiedWhale?: boolean;
+    /** Behavioral classification: accumulator, distributor, flipper, diamond-hands */
+    behaviorTag?: 'accumulator' | 'distributor' | 'flipper' | 'diamond-hands' | 'mixed';
+    /** Realized PnL tracked across observed transactions (USD). */
+    realizedPnlUsd?: number;
+    /** Win rate across closed trades. */
+    winRate?: number;
+    /** Count of confirmed non-bot appearances. */
+    verifiedAppearances?: number;
+    /** Last time bot-detection analysis was run. */
+    lastAnalyzedAt?: Date;
 }
 
 export interface TransactionEntity {

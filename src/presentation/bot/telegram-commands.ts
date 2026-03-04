@@ -8,6 +8,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import {
     ITransactionRepository,
     ISubscriptionRepository,
+    IWhaleRepository,
     ITweetGenerator,
     ITwitterService,
 } from '../../core/interfaces';
@@ -65,6 +66,7 @@ export class TelegramCommandHandler {
         private readonly twitterService: ITwitterService,
         telegramConfig?: Pick<TelegramConfig, 'adminChatIds'>,
         premiumConfig?: AppConfig['premium'],
+        private readonly whaleRepository?: IWhaleRepository,
     ) {
         this.adminChatIds = new Set(telegramConfig?.adminChatIds ?? []);
         this.walletInsightsService = new WalletInsightsService(this.transactionRepository);
@@ -812,22 +814,47 @@ export class TelegramCommandHandler {
             return;
         }
 
-        const table = this.formatInsightsTable(
-            ['#', 'Wallet', 'Volume', 'AvgTx', 'Score', 'Bot'],
-            report.topWhales.map((row, index) => [
-                `${index + 1}`,
-                truncateAddress(row.walletAddress, 4),
-                formatUsd(row.totalVolumeUsd),
-                formatUsd(row.avgTxUsd),
-                `${row.whaleScore}`,
-                `${row.botScore}`,
-            ])
-        );
+        // Enrich with on-chain whale intelligence from the whale repository
+        const addresses = report.topWhales.map(r => r.walletAddress);
+        const whaleMap = this.whaleRepository
+            ? await this.whaleRepository.findByAddresses(addresses)
+            : new Map<string, import('../../shared/types').WhaleEntity>();
+
+        const behaviorEmoji: Record<string, string> = {
+            accumulator: '📥',
+            distributor: '📤',
+            flipper: '⚡',
+            'diamond-hands': '💎',
+            mixed: '🔀',
+        };
+
+        const lines = report.topWhales.map((row, i) => {
+            const whale = whaleMap.get(row.walletAddress);
+            const verified = whale?.isVerifiedWhale ? '✅' : '❓';
+            const tag = whale?.behaviorTag
+                ? `${behaviorEmoji[whale.behaviorTag] ?? ''} ${whale.behaviorTag}`
+                : '';
+            const pnl = whale?.realizedPnlUsd != null
+                ? `${whale.realizedPnlUsd >= 0 ? '+' : ''}${formatUsd(whale.realizedPnlUsd)}`
+                : '';
+            const winPct = whale?.winRate != null ? `${(whale.winRate * 100).toFixed(0)}%` : '';
+
+            return (
+                `<b>${i + 1}. ${verified} ${escapeHtml(truncateAddress(row.walletAddress, 4))}</b>\n` +
+                `   Volume: <b>${formatUsd(row.totalVolumeUsd)}</b>  |  Score: <b>${row.whaleScore}</b>  |  Bot: ${row.botScore}\n` +
+                (tag || pnl
+                    ? `   ${tag}${pnl ? `  PnL: <b>${pnl}</b>` : ''}${winPct ? `  Win: ${winPct}` : ''}\n`
+                    : '')
+            );
+        });
+
+        const verifiedCount = [...whaleMap.values()].filter(w => w.isVerifiedWhale).length;
 
         const text =
             `🐋 <b>Real Whale Wallets (${report.periodDays}d)</b>\n` +
-            `<i>Bot-filtered wallets ranked by whale quality score.</i>\n\n` +
-            `<pre>${escapeHtml(table)}</pre>`;
+            `<i>Bot-filtered wallets ranked by whale quality score.</i>\n` +
+            `<i>✅ Verified: ${verifiedCount}/${report.topWhales.length} — ❓ = unverified or new</i>\n\n` +
+            lines.join('\n');
 
         await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
     }
@@ -1330,12 +1357,49 @@ export class TelegramCommandHandler {
         const sells = txs.filter(t => t.type === 'SELL').length;
         const swaps = txs.filter(t => t.type === 'SWAP').length;
 
+        // Look up whale intelligence from the whale repository
+        let whaleSection = '';
+        if (this.whaleRepository) {
+            const whaleMap = await this.whaleRepository.findByAddresses([address]);
+            const whale = whaleMap.get(address);
+            if (whale) {
+                const behaviorEmoji: Record<string, string> = {
+                    accumulator: '📥 Accumulator',
+                    distributor: '📤 Distributor',
+                    flipper: '⚡ Flipper',
+                    'diamond-hands': '💎 Diamond Hands',
+                    mixed: '🔀 Mixed',
+                };
+                const verified = whale.isVerifiedWhale ? '✅ Verified Whale' : '❓ Unverified';
+                const botLabel = whale.botScore != null
+                    ? (whale.botScore >= 60 ? `🤖 Likely Bot (${whale.botScore})` : `👤 Human-likely (${whale.botScore})`)
+                    : '';
+                const behavior = whale.behaviorTag ? (behaviorEmoji[whale.behaviorTag] ?? whale.behaviorTag) : '';
+                const pnl = whale.realizedPnlUsd != null
+                    ? `${whale.realizedPnlUsd >= 0 ? '📈' : '📉'} PnL: <b>${whale.realizedPnlUsd >= 0 ? '+' : ''}${formatUsd(whale.realizedPnlUsd)}</b>`
+                    : '';
+                const winRate = whale.winRate != null ? `Win rate: <b>${(whale.winRate * 100).toFixed(0)}%</b>` : '';
+                const appearances = whale.verifiedAppearances
+                    ? `Appearances: <b>${whale.verifiedAppearances}</b>`
+                    : '';
+
+                whaleSection =
+                    `\n🐋 <b>Whale Intelligence</b>\n` +
+                    `${verified}  ${botLabel}\n` +
+                    (behavior ? `Strategy: ${behavior}\n` : '') +
+                    (pnl || winRate ? `${[pnl, winRate].filter(Boolean).join('  |  ')}\n` : '') +
+                    (appearances ? `${appearances}\n` : '') +
+                    (whale.tags && whale.tags.length > 0 ? `Tags: ${whale.tags.map(t => `<code>${escapeHtml(t)}</code>`).join(' ')}\n` : '');
+            }
+        }
+
         const header =
             `👛 <b>Wallet: </b><code>${escapeHtml(truncateAddress(address, 6))}</code>\n\n` +
             `💰  Volume tracked: <b>${formatUsd(totalVolume)}</b>\n` +
             `📊  Transactions: <b>${txs.length}</b> (🟢${buys} 🔴${sells} 🔄${swaps})\n` +
-            `⏱  Last active: <b>${timeAgo(txs[0].timestamp)}</b>\n\n` +
-            `<b>Recent activity:</b>\n`;
+            `⏱  Last active: <b>${timeAgo(txs[0].timestamp)}</b>\n` +
+            whaleSection +
+            `\n<b>Recent activity:</b>\n`;
 
         const lines = txs.slice(0, 5).map((t) => this.formatTransactionLine(t));
 

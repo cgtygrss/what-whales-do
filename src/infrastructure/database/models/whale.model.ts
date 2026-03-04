@@ -68,6 +68,35 @@ const whaleSchema = new Schema<WhaleDocument>(
             type: String,
             default: '',
         },
+        botScore: {
+            type: Number,
+            default: undefined,
+        },
+        isVerifiedWhale: {
+            type: Boolean,
+            default: false,
+        },
+        behaviorTag: {
+            type: String,
+            enum: ['accumulator', 'distributor', 'flipper', 'diamond-hands', 'mixed'],
+            default: undefined,
+        },
+        realizedPnlUsd: {
+            type: Number,
+            default: 0,
+        },
+        winRate: {
+            type: Number,
+            default: undefined,
+        },
+        verifiedAppearances: {
+            type: Number,
+            default: 0,
+        },
+        lastAnalyzedAt: {
+            type: Date,
+            default: undefined,
+        },
     },
     {
         timestamps: true,
@@ -80,6 +109,8 @@ whaleSchema.index({ score: -1 });
 whaleSchema.index({ lastActivity: -1 });
 whaleSchema.index({ totalVolumeSol: -1 });
 whaleSchema.index({ isTracked: 1 });
+whaleSchema.index({ isVerifiedWhale: 1, score: -1 });
+whaleSchema.index({ botScore: 1 });
 
 export const WhaleModel: Model<WhaleDocument> = mongoose.model<WhaleDocument>(
     'Whale',
