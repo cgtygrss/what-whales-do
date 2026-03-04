@@ -105,25 +105,6 @@ export function loadConfig(): AppConfig {
         logLevel: getEnvVar('LOG_LEVEL', false) || 'info',
         dryRun: getEnvVarBoolean('DRY_RUN', false),
 
-        // Human-vs-bot transaction filtering
-        antiBot: {
-            enabled: getEnvVarBoolean('ANTI_BOT_ENABLED', true),
-            scoreThreshold: getEnvVarNumber('ANTI_BOT_SCORE_THRESHOLD', 68),
-            minSamples: getEnvVarNumber('ANTI_BOT_MIN_SAMPLES', 8),
-            windowMinutes: getEnvVarNumber('ANTI_BOT_WINDOW_MINUTES', 180),
-            maxSamples: getEnvVarNumber('ANTI_BOT_MAX_SAMPLES', 120),
-            smallTradeUsd: getEnvVarNumber('ANTI_BOT_SMALL_TRADE_USD', 10000),
-        },
-
-        // Redis cache (shared anti-bot state across instances)
-        redis: {
-            enabled: getEnvVarBoolean('REDIS_ENABLED', false),
-            url: getEnvVar('REDIS_URL', false) || undefined,
-            keyPrefix: getEnvVar('REDIS_KEY_PREFIX', false) || 'wwd',
-            connectTimeoutMs: getEnvVarNumber('REDIS_CONNECT_TIMEOUT_MS', 5000),
-            antiBotStateTtlSeconds: getEnvVarNumber('REDIS_ANTI_BOT_STATE_TTL_SECONDS', 21600),
-        },
-
         // Premium
         premium: {
             priceCents: getEnvVarNumber('PREMIUM_PRICE_CENTS', 999),

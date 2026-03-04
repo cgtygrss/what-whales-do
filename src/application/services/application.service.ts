@@ -26,8 +26,6 @@ import {
 } from '../../core/events';
 import { BotStatsDTO, ParsedTransactionDTO, AppConfig } from '../../shared/types';
 import { WebhookServer, WebhookManager, WebhookProcessor, HeliusWebhookPayload } from '../../infrastructure/webhook';
-import { HumanTransactionFilterService } from './human-transaction-filter.service';
-import { RedisHumanTransactionFilterStore } from '../../infrastructure/cache';
 import logger from '../../shared/utils/logger';
 
 export class ApplicationService {
@@ -36,12 +34,14 @@ export class ApplicationService {
     private webhookServer: WebhookServer | null = null;
     private webhookManager: WebhookManager | null = null;
     private webhookProcessor: WebhookProcessor | null = null;
-    private humanTransactionFilter: HumanTransactionFilterService;
-    private redisHumanFilterStore: RedisHumanTransactionFilterStore | null = null;
     private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
     // Buffer incoming webhooks while the app is still initializing
     private pendingPayloads: HeliusWebhookPayload[][] = [];
+    private startupBufferedBatches: number = 0;
+    private startupBufferedTransactions: number = 0;
+    private lastStartupBufferLogAt: number = 0;
+    private readonly STARTUP_BUFFER_LOG_INTERVAL_MS = 15_000;
 
     // Subscriber cache — avoids DB query on every webhook event
     private subscriberCount: number = 0;
@@ -66,14 +66,6 @@ export class ApplicationService {
         private readonly config: AppConfig,
         private readonly subscriptionRepository: ISubscriptionRepository
     ) {
-        if (this.config.redis.enabled) {
-            this.redisHumanFilterStore = new RedisHumanTransactionFilterStore(this.config.redis);
-        }
-
-        this.humanTransactionFilter = new HumanTransactionFilterService(
-            this.config.antiBot,
-            this.redisHumanFilterStore || undefined
-        );
         this.setupEventHandlers();
     }
 
@@ -128,9 +120,7 @@ export class ApplicationService {
             if (this.isReady) {
                 await this.handleWebhookPayloads(payloads);
             } else {
-                // Buffer during startup — process once DB + services are ready
-                logger.info(`📦 Buffering ${payloads.length} webhook payload(s) during startup...`);
-                this.pendingPayloads.push(payloads);
+                this.bufferStartupPayloads(payloads);
             }
         });
 
@@ -152,6 +142,9 @@ export class ApplicationService {
         this.webhookProcessor = early.webhookProcessor;
         this.keepAliveTimer = early.keepAliveTimer;
         this.pendingPayloads = early.pendingPayloads;
+        this.startupBufferedBatches = early.startupBufferedBatches;
+        this.startupBufferedTransactions = early.startupBufferedTransactions;
+        this.lastStartupBufferLogAt = early.lastStartupBufferLogAt;
 
         // Re-register the webhook handler on the existing server
         // so new payloads route to THIS (fully-initialized) instance
@@ -160,8 +153,7 @@ export class ApplicationService {
                 if (this.isReady) {
                     await this.handleWebhookPayloads(payloads);
                 } else {
-                    logger.info(`📦 Buffering ${payloads.length} webhook payload(s) during startup...`);
-                    this.pendingPayloads.push(payloads);
+                    this.bufferStartupPayloads(payloads);
                 }
             });
         }
@@ -171,6 +163,9 @@ export class ApplicationService {
         early.webhookProcessor = null;
         early.keepAliveTimer = null;
         early.pendingPayloads = [];
+        early.startupBufferedBatches = 0;
+        early.startupBufferedTransactions = 0;
+        early.lastStartupBufferLogAt = 0;
 
         logger.info('✅ Adopted HTTP server from early bootstrap');
     }
@@ -200,13 +195,6 @@ export class ApplicationService {
                 }
             }
 
-            if (this.redisHumanFilterStore) {
-                const redisConnected = await this.redisHumanFilterStore.connect();
-                if (!redisConnected) {
-                    logger.warn('Redis anti-bot store unavailable — using in-memory fallback');
-                }
-            }
-
             this.isRunning = true;
             this.stats.startedAt = new Date();
             this.eventBus.publish(new BotStartedEvent({ startedAt: this.stats.startedAt }));
@@ -222,11 +210,28 @@ export class ApplicationService {
 
             // Drain any webhooks that arrived during startup
             if (this.pendingPayloads.length > 0) {
-                logger.info(`📦 Draining ${this.pendingPayloads.length} buffered webhook batch(es)...`);
+                const bufferedBatchCount = this.pendingPayloads.length;
+                const bufferedTxCount = this.pendingPayloads.reduce(
+                    (total, batch) => total + batch.length,
+                    0
+                );
+                const drainStart = Date.now();
+
+                logger.info(
+                    `📦 Startup queue ready: draining ${bufferedBatchCount} batch(es), ${bufferedTxCount} tx`
+                );
+
                 for (const batch of this.pendingPayloads) {
                     await this.handleWebhookPayloads(batch);
                 }
+
+                const drainDurationMs = Date.now() - drainStart;
+                logger.info(`✅ Startup queue drained in ${drainDurationMs}ms`);
+
                 this.pendingPayloads = [];
+                this.startupBufferedBatches = 0;
+                this.startupBufferedTransactions = 0;
+                this.lastStartupBufferLogAt = 0;
             }
 
             logger.info('✅ Bot started successfully!');
@@ -239,6 +244,27 @@ export class ApplicationService {
             logger.error('Failed to start bot:', error);
             throw error;
         }
+    }
+
+    private bufferStartupPayloads(payloads: HeliusWebhookPayload[]): void {
+        this.pendingPayloads.push(payloads);
+        this.startupBufferedBatches += 1;
+        this.startupBufferedTransactions += payloads.length;
+
+        const now = Date.now();
+        const shouldLog =
+            this.startupBufferedBatches === 1
+            || now - this.lastStartupBufferLogAt >= this.STARTUP_BUFFER_LOG_INTERVAL_MS;
+
+        if (!shouldLog) {
+            return;
+        }
+
+        logger.info(
+            `📦 Startup queue: ${this.startupBufferedBatches} batch(es), ${this.startupBufferedTransactions} tx waiting for full init`
+        );
+
+        this.lastStartupBufferLogAt = now;
     }
 
     async stop(): Promise<void> {
@@ -256,10 +282,6 @@ export class ApplicationService {
 
         // Stop keep-alive pinger
         this.stopKeepAlive();
-
-        if (this.redisHumanFilterStore) {
-            await this.redisHumanFilterStore.disconnect();
-        }
 
         await this.telegramService.stop();
 
@@ -388,24 +410,18 @@ export class ApplicationService {
                 return;
             }
 
-            const humanTransactions = await this.filterHumanTransactions(transactions);
-            if (humanTransactions.length === 0) {
-                logger.debug('🤖 All transactions in this batch were classified as likely bot activity');
-                return;
-            }
-
             const hasSubscribers = await this.hasActiveSubscribers();
 
             if (!hasSubscribers) {
-                logger.debug(`📥 Received ${humanTransactions.length} human-like tx(s) — no subscribers, saving to DB only`);
+                logger.debug(`📥 Received ${transactions.length} tx(s) — no subscribers, saving to DB only`);
             } else {
-                logger.info(`📊 Processing ${humanTransactions.length} human-like transaction(s) from webhook (${this.subscriberCount} subscriber(s))`);
+                logger.info(`📊 Processing ${transactions.length} transaction(s) from webhook (${this.subscriberCount} subscriber(s))`);
             }
 
-            this.eventBus.publish(new TransactionReceivedEvent({ transactions: humanTransactions }));
+            this.eventBus.publish(new TransactionReceivedEvent({ transactions }));
 
             const result = await this.processTransactionsUseCase.execute({
-                transactions: humanTransactions,
+                transactions,
                 hasSubscribers,
             });
 
@@ -415,37 +431,6 @@ export class ApplicationService {
             this.stats.errors++;
             logger.error('Error processing webhook payloads:', error);
         }
-    }
-
-    private async filterHumanTransactions(transactions: ParsedTransactionDTO[]): Promise<ParsedTransactionDTO[]> {
-        if (!this.config.antiBot.enabled) {
-            return transactions;
-        }
-
-        const humanTransactions: ParsedTransactionDTO[] = [];
-        let droppedAsBot = 0;
-        let droppedBotScoreTotal = 0;
-
-        for (const transaction of transactions) {
-            const decision = await this.humanTransactionFilter.evaluateTransaction(transaction);
-
-            if (decision.isHuman) {
-                humanTransactions.push(transaction);
-                continue;
-            }
-
-            droppedAsBot++;
-            droppedBotScoreTotal += decision.botScore;
-        }
-
-        if (droppedAsBot > 0) {
-            const avgBotScore = droppedBotScoreTotal / droppedAsBot;
-            logger.info(
-                `🤖 Anti-bot filter dropped ${droppedAsBot}/${transactions.length} tx(s) as likely automated (avg score ${avgBotScore.toFixed(1)})`
-            );
-        }
-
-        return humanTransactions;
     }
 
     // ─── Alert Handling ──────────────────────────────────────────────
@@ -484,15 +469,6 @@ export class ApplicationService {
                 : 'default (Jupiter program)'
             }`
         );
-        logger.info(`  - Anti-bot filtering: ${this.config.antiBot.enabled}`);
-        logger.info(`  - Anti-bot score threshold: ${this.config.antiBot.scoreThreshold}`);
-        logger.info(`  - Anti-bot minimum samples: ${this.config.antiBot.minSamples}`);
-        logger.info(`  - Anti-bot rolling window: ${this.config.antiBot.windowMinutes} minutes`);
-        logger.info(`  - Redis state store: ${this.config.redis.enabled}`);
-        if (this.config.redis.enabled) {
-            logger.info(`  - Redis URL configured: ${Boolean(this.config.redis.url)}`);
-            logger.info(`  - Redis key prefix: ${this.config.redis.keyPrefix}`);
-        }
         logger.info(`  - Webhook URL: ${this.config.webhook.publicUrl}${this.config.webhook.path}`);
         logger.info(`  - Twitter enabled: ${this.config.twitter.enabled}`);
         logger.info(`  - Telegram enabled: ${this.config.telegram.enabled}`);

@@ -141,23 +141,6 @@ export interface PremiumConfig {
     trialDays: number;
 }
 
-export interface AntiBotConfig {
-    enabled: boolean;
-    scoreThreshold: number;
-    minSamples: number;
-    windowMinutes: number;
-    maxSamples: number;
-    smallTradeUsd: number;
-}
-
-export interface RedisConfig {
-    enabled: boolean;
-    url?: string;
-    keyPrefix: string;
-    connectTimeoutMs: number;
-    antiBotStateTtlSeconds: number;
-}
-
 export interface WebhookConfig {
     enabled: boolean;
     port: number;
@@ -184,8 +167,6 @@ export interface AppConfig {
     pollingIntervalMs: number;
     logLevel: string;
     dryRun: boolean;
-    antiBot: AntiBotConfig;
-    redis: RedisConfig;
     premium: PremiumConfig;
 }
 

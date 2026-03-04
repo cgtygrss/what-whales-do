@@ -16,6 +16,13 @@ export class WebhookServer {
     private server: Server | null = null;
     private config: WebhookServerConfig;
     private handler: WebhookHandler | null = null;
+    private summaryTimer: ReturnType<typeof setInterval> | null = null;
+    private readonly SUMMARY_INTERVAL_MS = 60_000;
+    private batchCountSinceSummary: number = 0;
+    private txReceivedSinceSummary: number = 0;
+    private swapsForwardedSinceSummary: number = 0;
+    private malformedDroppedSinceSummary: number = 0;
+    private nonSwapDroppedSinceSummary: number = 0;
 
     constructor(config: WebhookServerConfig) {
         this.config = config;
@@ -101,8 +108,10 @@ export class WebhookServer {
                     return true;
                 }) as HeliusWebhookPayload[];
 
-                if (validPayloads.length < payload.length) {
-                    logger.warn(`Dropped ${payload.length - validPayloads.length} malformed payload(s)`);
+                const malformedDroppedCount = payload.length - validPayloads.length;
+
+                if (malformedDroppedCount > 0) {
+                    logger.warn(`Dropped ${malformedDroppedCount} malformed payload(s)`);
                 }
 
                 // Pre-filter: only forward SWAP transactions to the handler
@@ -113,7 +122,11 @@ export class WebhookServer {
                     logger.debug(`🔽 Pre-filter: dropped ${droppedCount}/${payload.length} non-SWAP transactions`);
                 }
 
-                logger.info(`📥 Received ${payload.length} tx(s), forwarding ${swapPayloads.length} SWAP(s)`);
+                this.batchCountSinceSummary += 1;
+                this.txReceivedSinceSummary += payload.length;
+                this.swapsForwardedSinceSummary += swapPayloads.length;
+                this.malformedDroppedSinceSummary += malformedDroppedCount;
+                this.nonSwapDroppedSinceSummary += droppedCount;
 
                 // Acknowledge immediately (best practice for webhooks)
                 res.status(200).json({ received: true, count: payload.length, forwarded: swapPayloads.length });
@@ -157,6 +170,41 @@ export class WebhookServer {
         }
     }
 
+    private startSummaryLogger(): void {
+        this.stopSummaryLogger();
+
+        this.summaryTimer = setInterval(() => {
+            if (this.batchCountSinceSummary === 0) {
+                return;
+            }
+
+            const droppedTotal = this.malformedDroppedSinceSummary + this.nonSwapDroppedSinceSummary;
+
+            logger.info(
+                `📊 Webhook traffic (${this.SUMMARY_INTERVAL_MS / 1000}s): batches=${this.batchCountSinceSummary}, received=${this.txReceivedSinceSummary}, forwardedSWAP=${this.swapsForwardedSinceSummary}, dropped=${droppedTotal}`
+            );
+
+            if (droppedTotal > 0) {
+                logger.debug(
+                    `Webhook drop breakdown: malformed=${this.malformedDroppedSinceSummary}, nonSWAP=${this.nonSwapDroppedSinceSummary}`
+                );
+            }
+
+            this.batchCountSinceSummary = 0;
+            this.txReceivedSinceSummary = 0;
+            this.swapsForwardedSinceSummary = 0;
+            this.malformedDroppedSinceSummary = 0;
+            this.nonSwapDroppedSinceSummary = 0;
+        }, this.SUMMARY_INTERVAL_MS);
+    }
+
+    private stopSummaryLogger(): void {
+        if (this.summaryTimer) {
+            clearInterval(this.summaryTimer);
+            this.summaryTimer = null;
+        }
+    }
+
     /**
      * Register a handler for incoming webhook transactions
      */
@@ -176,6 +224,7 @@ export class WebhookServer {
                     logger.info(`🚀 Webhook server listening on ${host}:${this.config.port}`);
                     logger.info(`   Webhook endpoint: POST ${this.config.path}`);
                     logger.info(`   Health check: GET /health`);
+                    this.startSummaryLogger();
                     resolve();
                 });
 
@@ -196,11 +245,13 @@ export class WebhookServer {
         return new Promise((resolve) => {
             if (this.server) {
                 this.server.close(() => {
+                    this.stopSummaryLogger();
                     logger.info('Webhook server stopped');
                     this.server = null;
                     resolve();
                 });
             } else {
+                this.stopSummaryLogger();
                 resolve();
             }
         });
