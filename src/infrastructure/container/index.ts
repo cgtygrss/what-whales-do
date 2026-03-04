@@ -5,6 +5,7 @@
 
 import {
     ITransactionRepository,
+    IWhaleRepository,
     ISubscriptionRepository,
     ITwitterService,
     ITelegramService,
@@ -17,6 +18,7 @@ import { AppConfig } from '../../shared/types';
 
 // Infrastructure imports
 import { MongoTransactionRepository } from '../database/repositories/transaction.repository';
+import { MongoWhaleRepository } from '../database/repositories/whale.repository';
 import { MongoSubscriptionRepository } from '../database/repositories/subscription.repository';
 import { HeliusService } from '../blockchain/helius.service';
 import { TwitterService } from '../notifications/twitter.service';
@@ -63,6 +65,7 @@ export class Container {
 
         // Register repositories
         this.register('transactionRepository', new MongoTransactionRepository());
+        this.register('whaleRepository', new MongoWhaleRepository());
         this.register('subscriptionRepository', new MongoSubscriptionRepository());
 
         // Register blockchain service
@@ -104,7 +107,8 @@ export class Container {
             new ProcessTransactionsUseCase(
                 this.resolve<ITransactionRepository>('transactionRepository'),
                 eventBus,
-                config
+                config,
+                this.resolve<IWhaleRepository>('whaleRepository')
             )
         );
 

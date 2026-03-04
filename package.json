@@ -5,6 +5,7 @@
     "scripts": {
         "dev": "ts-node src/index.ts",
         "dev:new": "ts-node -P tsconfig.new.json src-new/index.ts",
+        "backfill:whales": "node scripts/backfill-whales.js",
         "build": "tsc",
         "build:new": "tsc -p tsconfig.new.json",
         "start": "node dist/index.js",

@@ -5,15 +5,19 @@
 
 import {
     ITransactionRepository,
+    IWhaleRepository,
     IEventBus,
     IUseCase,
     ProcessedTransactionsResult,
 } from '../interfaces';
-import { ParsedTransactionDTO, AppConfig, AlertType } from '../../shared/types';
+import { ParsedTransactionDTO, AppConfig, AlertType, WhaleEntity } from '../../shared/types';
 import { Transaction } from '../entities/transaction.entity';
 import {
     TransactionProcessedEvent,
     AlertTriggeredEvent,
+    WhaleDetectedEvent,
+    NewWhaleRegisteredEvent,
+    WhaleActivityEvent,
 } from '../events';
 import logger from '../../shared/utils/logger';
 
@@ -37,7 +41,8 @@ export class ProcessTransactionsUseCase
             | 'alertThresholdUsd'
             | 'whaleThresholdUsd'
             | 'dbSaveThresholdUsd'
-        >
+        >,
+        private readonly whaleRepository?: IWhaleRepository
     ) {
         logger.info('ProcessTransactionsUseCase initialized');
     }
@@ -47,7 +52,7 @@ export class ProcessTransactionsUseCase
     ): Promise<ProcessedTransactionsResult> {
         const { transactions, hasSubscribers = true } = input;
         const whaleTransactions: ParsedTransactionDTO[] = [];
-        const newWhales: string[] = [];
+        const newWhales: Set<string> = new Set();
         let totalProcessed = 0;
 
         if (!hasSubscribers) {
@@ -90,7 +95,11 @@ export class ProcessTransactionsUseCase
             }
 
             this.cleanupCaches();
-            return { whaleTransactions, newWhales, totalProcessed };
+            return {
+                whaleTransactions,
+                newWhales: Array.from(newWhales),
+                totalProcessed,
+            };
         }
 
         // Subscribers exist — full processing with alerts
@@ -104,33 +113,42 @@ export class ProcessTransactionsUseCase
             if (result.isAlert) {
                 whaleTransactions.push(tx);
             }
+
+            if (result.newWhaleAddress) {
+                newWhales.add(result.newWhaleAddress);
+            }
         }
 
         // Cleanup caches periodically
         this.cleanupCaches();
 
-        return { whaleTransactions, newWhales, totalProcessed };
+        return {
+            whaleTransactions,
+            newWhales: Array.from(newWhales),
+            totalProcessed,
+        };
     }
 
     private async processTransaction(tx: ParsedTransactionDTO): Promise<{
         processed: boolean;
         isAlert: boolean;
+        newWhaleAddress?: string;
     }> {
         // Skip if already processed in memory
         if (this.processedSignatures.has(tx.signature)) {
-            return { processed: false, isAlert: false };
+            return { processed: false, isAlert: false, newWhaleAddress: undefined };
         }
 
         // Check if exists in database
         const exists = await this.transactionRepository.exists(tx.signature);
         if (exists) {
             this.processedSignatures.add(tx.signature);
-            return { processed: false, isAlert: false };
+            return { processed: false, isAlert: false, newWhaleAddress: undefined };
         }
 
         // Skip if below minimum save threshold
         if (tx.amountUsd < this.config.dbSaveThresholdUsd) {
-            return { processed: false, isAlert: false };
+            return { processed: false, isAlert: false, newWhaleAddress: undefined };
         }
 
         // Determine alert type purely by transaction amount
@@ -173,7 +191,12 @@ export class ProcessTransactionsUseCase
             this.processedSignatures.add(tx.signature);
         } catch (error) {
             logger.error(`Failed to save transaction ${tx.signature}:`, error);
-            return { processed: false, isAlert: false };
+            return { processed: false, isAlert: false, newWhaleAddress: undefined };
+        }
+
+        let newWhaleAddress: string | undefined;
+        if (isWhaleTransaction) {
+            newWhaleAddress = await this.upsertWhaleFromTransaction(tx);
         }
 
         // Publish processed event
@@ -202,7 +225,100 @@ export class ProcessTransactionsUseCase
         return {
             processed: true,
             isAlert: !!alertType,
+            newWhaleAddress,
         };
+    }
+
+    private async upsertWhaleFromTransaction(tx: ParsedTransactionDTO): Promise<string | undefined> {
+        if (!this.whaleRepository) {
+            return undefined;
+        }
+
+        try {
+            const existing = await this.whaleRepository.findByAddress(tx.walletAddress);
+
+            if (existing) {
+                const updatedWhale: WhaleEntity = {
+                    ...existing,
+                    lastActivity: tx.timestamp,
+                    totalVolumeSol: existing.totalVolumeSol + tx.amountSol,
+                    totalVolumeUsd: existing.totalVolumeUsd + tx.amountUsd,
+                    transactionCount: existing.transactionCount + 1,
+                    largestTransactionSol: Math.max(existing.largestTransactionSol, tx.amountSol),
+                    score: this.calculateWhaleScore(
+                        existing.totalVolumeUsd + tx.amountUsd,
+                        existing.transactionCount + 1,
+                        Math.max(existing.largestTransactionSol, tx.amountSol)
+                    ),
+                    isTracked: true,
+                };
+
+                const savedWhale = await this.whaleRepository.save(updatedWhale);
+
+                this.eventBus.publish(
+                    new WhaleDetectedEvent({
+                        transaction: tx,
+                        walletAddress: tx.walletAddress,
+                        isNewWhale: false,
+                    })
+                );
+                this.eventBus.publish(
+                    new WhaleActivityEvent({
+                        whale: savedWhale,
+                        transaction: tx,
+                    })
+                );
+
+                return undefined;
+            }
+
+            const whale: WhaleEntity = {
+                address: tx.walletAddress,
+                firstSeen: tx.timestamp,
+                lastActivity: tx.timestamp,
+                totalVolumeSol: tx.amountSol,
+                totalVolumeUsd: tx.amountUsd,
+                transactionCount: 1,
+                largestTransactionSol: tx.amountSol,
+                balanceSol: 0,
+                balanceUsd: 0,
+                tags: ['auto-detected'],
+                score: this.calculateWhaleScore(tx.amountUsd, 1, tx.amountSol),
+                isTracked: true,
+                notes: '',
+            };
+
+            const savedWhale = await this.whaleRepository.save(whale);
+
+            this.eventBus.publish(
+                new WhaleDetectedEvent({
+                    transaction: tx,
+                    walletAddress: tx.walletAddress,
+                    isNewWhale: true,
+                })
+            );
+            this.eventBus.publish(new NewWhaleRegisteredEvent({ whale: savedWhale }));
+            this.eventBus.publish(
+                new WhaleActivityEvent({
+                    whale: savedWhale,
+                    transaction: tx,
+                })
+            );
+
+            logger.info(`🐋 Registered whale wallet ${tx.walletAddress.slice(0, 8)}...`);
+
+            return tx.walletAddress;
+        } catch (error) {
+            logger.error(`Failed to upsert whale ${tx.walletAddress}:`, error);
+            return undefined;
+        }
+    }
+
+    private calculateWhaleScore(totalVolumeUsd: number, transactionCount: number, largestTransactionSol: number): number {
+        const volumeScore = Math.min(totalVolumeUsd / 100_000, 50);
+        const activityScore = Math.min(transactionCount * 2, 25);
+        const sizeScore = Math.min(largestTransactionSol / 100, 25);
+        return Math.round(volumeScore + activityScore + sizeScore);
     }
 
     private cleanupCaches(): void {
