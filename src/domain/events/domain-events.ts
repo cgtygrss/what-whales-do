@@ -1,13 +1,14 @@
 /**
  * Domain Events
- * Events represent things that have happened in the domain
+ * Events represent things that have happened in the domain.
+ * All event payloads are immutable snapshots.
  */
 
-import { IDomainEvent } from '../interfaces';
+import { IDomainEvent } from '../ports/event-bus';
 import { ParsedTransactionDTO, WhaleEntity, AlertType } from '../../shared/types';
 
 // ============================================
-// Base Event Class
+// Base Event
 // ============================================
 
 abstract class DomainEvent implements IDomainEvent {
@@ -26,7 +27,7 @@ abstract class DomainEvent implements IDomainEvent {
 
 export class TransactionReceivedEvent extends DomainEvent {
     public readonly eventType = 'transaction.received';
-    
+
     constructor(public readonly payload: { transactions: ParsedTransactionDTO[] }) {
         super();
     }
@@ -34,8 +35,8 @@ export class TransactionReceivedEvent extends DomainEvent {
 
 export class TransactionProcessedEvent extends DomainEvent {
     public readonly eventType = 'transaction.processed';
-    
-    constructor(public readonly payload: { 
+
+    constructor(public readonly payload: {
         transaction: ParsedTransactionDTO;
         isWhale: boolean;
         alertType?: AlertType;
@@ -50,8 +51,8 @@ export class TransactionProcessedEvent extends DomainEvent {
 
 export class WhaleDetectedEvent extends DomainEvent {
     public readonly eventType = 'whale.detected';
-    
-    constructor(public readonly payload: { 
+
+    constructor(public readonly payload: {
         transaction: ParsedTransactionDTO;
         walletAddress: string;
         isNewWhale: boolean;
@@ -62,7 +63,7 @@ export class WhaleDetectedEvent extends DomainEvent {
 
 export class NewWhaleRegisteredEvent extends DomainEvent {
     public readonly eventType = 'whale.registered';
-    
+
     constructor(public readonly payload: { whale: WhaleEntity }) {
         super();
     }
@@ -70,7 +71,7 @@ export class NewWhaleRegisteredEvent extends DomainEvent {
 
 export class WhaleActivityEvent extends DomainEvent {
     public readonly eventType = 'whale.activity';
-    
+
     constructor(public readonly payload: {
         whale: WhaleEntity;
         transaction: ParsedTransactionDTO;
@@ -85,7 +86,7 @@ export class WhaleActivityEvent extends DomainEvent {
 
 export class AlertTriggeredEvent extends DomainEvent {
     public readonly eventType = 'alert.triggered';
-    
+
     constructor(public readonly payload: {
         transaction: ParsedTransactionDTO;
         alertType: AlertType;
@@ -96,7 +97,7 @@ export class AlertTriggeredEvent extends DomainEvent {
 
 export class TweetPostedEvent extends DomainEvent {
     public readonly eventType = 'alert.tweet_posted';
-    
+
     constructor(public readonly payload: {
         tweetId: string;
         transactionSignature: string;
@@ -111,7 +112,7 @@ export class TweetPostedEvent extends DomainEvent {
 
 export class BotStartedEvent extends DomainEvent {
     public readonly eventType = 'bot.started';
-    
+
     constructor(public readonly payload: { startedAt: Date }) {
         super();
     }
@@ -119,7 +120,7 @@ export class BotStartedEvent extends DomainEvent {
 
 export class BotStoppedEvent extends DomainEvent {
     public readonly eventType = 'bot.stopped';
-    
+
     constructor(public readonly payload: {
         stoppedAt: Date;
         stats: {
@@ -135,7 +136,7 @@ export class BotStoppedEvent extends DomainEvent {
 
 export class MonitoringStartedEvent extends DomainEvent {
     public readonly eventType = 'monitoring.started';
-    
+
     constructor(public readonly payload: { programId: string }) {
         super();
     }

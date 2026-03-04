@@ -13,6 +13,8 @@ export interface WebhookManagerConfig {
     webhookSecret?: string;
     accountAddresses?: string[];
     transactionTypes?: string[];
+    /** Pre-seed the webhook ID to skip the list+hydrate flow on startup */
+    cachedWebhookId?: string;
 }
 
 // Jupiter Aggregator v6 Program ID
@@ -53,6 +55,12 @@ export class WebhookManager {
         this.webhookSecret = config.webhookSecret;
         this.accountAddresses = this.normalizeAddresses(config.accountAddresses);
         this.transactionTypes = this.normalizeTransactionTypes(config.transactionTypes);
+
+        // Pre-seed cached ID so ensureWebhookRegistered can take the fast path
+        if (config.cachedWebhookId) {
+            this.registeredWebhookId = config.cachedWebhookId;
+            logger.info(`📌 Pre-seeded webhook ID from config: ${config.cachedWebhookId}`);
+        }
     }
 
     private mapHeliusWebhook(wh: HeliusWebhook): WebhookRegistration {
@@ -303,8 +311,30 @@ export class WebhookManager {
     /**
      * Ensure webhook is registered, create if not exists.
      * Recreates mismatched hooks to enforce configured filters.
+     *
+     * Optimized flow:
+     *  1. If we already know a webhookId (e.g. from env), verify it with a single GET.
+     *  2. Only fall back to listing + hydrating all webhooks when the cached ID is stale/missing.
+     *
+     * This cuts Helius API management calls from N+2 per startup to just 1 in the normal case.
      */
     async ensureWebhookRegistered(): Promise<WebhookRegistration> {
+        // ── Fast path: verify cached / env-provided ID with a single API call ──
+        if (this.registeredWebhookId) {
+            try {
+                const existing = await this.getWebhook(this.registeredWebhookId);
+                if (this.isMatchingWebhook(existing)) {
+                    logger.info(`✅ Verified existing webhook via cached ID: ${this.registeredWebhookId} (1 API call)`);
+                    return existing;
+                }
+                logger.warn(`Cached webhook ${this.registeredWebhookId} exists but filters don't match. Falling back to full scan.`);
+            } catch {
+                logger.warn(`Cached webhook ID ${this.registeredWebhookId} not found. Falling back to full scan.`);
+            }
+            this.registeredWebhookId = null;
+        }
+
+        // ── Slow path: list all + hydrate same-URL webhooks ──
         const allWebhooks = await this.getAllWebhooks();
         const sameUrlWebhooks = allWebhooks.filter(wh => wh.webhookUrl === this.webhookUrl);
 

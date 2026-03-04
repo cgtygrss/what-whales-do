@@ -5,7 +5,7 @@
 
 import { TwitterApi } from 'twitter-api-v2';
 import Bottleneck from 'bottleneck';
-import { ITwitterService } from '../../core/interfaces';
+import { ITwitterService } from '../../domain/ports';
 import {
     TweetContentDTO,
     Result,

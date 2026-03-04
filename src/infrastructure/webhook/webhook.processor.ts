@@ -60,6 +60,9 @@ export class WebhookProcessor {
     private highValueThresholdUsd: number;
     private solPriceUpdateTimer: ReturnType<typeof setInterval> | null = null;
 
+    /** Optional listeners that receive SOL price updates (e.g., HeliusService) */
+    private priceListeners: Array<(price: number) => void> = [];
+
     constructor(config: WebhookProcessorConfig) {
         this.config = config;
         this.solPrice = config.solPrice || DEFAULT_SOL_PRICE;
@@ -73,10 +76,26 @@ export class WebhookProcessor {
     }
 
     /**
-     * Update SOL price
+     * Register a listener that gets notified when SOL price updates
+     */
+    onPriceUpdate(listener: (price: number) => void): void {
+        this.priceListeners.push(listener);
+        // Immediately send current price to new listener
+        listener(this.solPrice);
+    }
+
+    /**
+     * Update SOL price and notify all listeners
      */
     updateSolPrice(price: number): void {
         this.solPrice = price;
+        for (const listener of this.priceListeners) {
+            try {
+                listener(price);
+            } catch {
+                // Non-critical — don't break price updates
+            }
+        }
     }
 
     /**

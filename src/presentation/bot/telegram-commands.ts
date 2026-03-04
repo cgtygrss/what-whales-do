@@ -11,7 +11,7 @@ import {
     IWhaleRepository,
     ITweetGenerator,
     ITwitterService,
-} from '../../core/interfaces';
+} from '../../domain/ports';
 import {
     AlertPreferences,
     AppConfig,
@@ -31,9 +31,14 @@ import {
 } from '../../shared/utils';
 import {
     WalletInsightsReport,
-    WalletInsightsService,
     SmartMoneyTokenEntry,
-} from '../../application/services/wallet-insights.service';
+} from '../../application/dto/wallet-insight.dto';
+import { BuildInsightsReportUseCase } from '../../application/use-cases/build-insights-report.use-case';
+import { BuildSmartMoneyUseCase } from '../../application/use-cases/build-smart-money.use-case';
+import { BuildTokenReportUseCase } from '../../application/use-cases/build-token-report.use-case';
+import { BuildWhaleMovesUseCase } from '../../application/use-cases/build-whale-moves.use-case';
+import { BuildDumpWarningsUseCase } from '../../application/use-cases/build-dump-warnings.use-case';
+import { BuildAlphaTokensUseCase } from '../../application/use-cases/build-alpha-tokens.use-case';
 import logger from '../../shared/utils/logger';
 
 /**
@@ -55,7 +60,6 @@ export type OnSubscriptionChange = () => void;
 export class TelegramCommandHandler {
     private onSubscriptionChange: OnSubscriptionChange | null = null;
     private adminChatIds: Set<string>;
-    private walletInsightsService: WalletInsightsService;
     private readonly premiumConfig: AppConfig['premium'];
 
     constructor(
@@ -64,12 +68,17 @@ export class TelegramCommandHandler {
         private readonly subscriptionRepository: ISubscriptionRepository,
         private readonly tweetGenerator: ITweetGenerator,
         private readonly twitterService: ITwitterService,
+        private readonly buildInsightsReport: BuildInsightsReportUseCase,
+        private readonly buildSmartMoney: BuildSmartMoneyUseCase,
+        private readonly buildTokenReport: BuildTokenReportUseCase,
+        private readonly buildWhaleMoves: BuildWhaleMovesUseCase,
+        private readonly buildDumpWarnings: BuildDumpWarningsUseCase,
+        private readonly buildAlphaTokens: BuildAlphaTokensUseCase,
         telegramConfig?: Pick<TelegramConfig, 'adminChatIds'>,
         premiumConfig?: AppConfig['premium'],
         private readonly whaleRepository?: IWhaleRepository,
     ) {
         this.adminChatIds = new Set(telegramConfig?.adminChatIds ?? []);
-        this.walletInsightsService = new WalletInsightsService(this.transactionRepository);
         this.premiumConfig = premiumConfig ?? {
             priceCents: 999,
             currency: 'USD',
@@ -307,6 +316,12 @@ export class TelegramCommandHandler {
             await this.sendWhaleMoves(msg.chat.id, hours);
         });
 
+        // /dump [hours] — whale dump warnings
+        this.bot.onText(/^\/dump(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
+            const hours = Math.min(72, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 4));
+            await this.sendDumpWarnings(msg.chat.id, hours);
+        });
+
         // /alpha [days] — alpha token scanner
         this.bot.onText(/^\/alpha(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
             const days = Math.min(14, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 3));
@@ -439,6 +454,9 @@ export class TelegramCommandHandler {
                     case data === 'menu_moves':
                         await this.sendWhaleMoves(chatId, 6);
                         break;
+                    case data === 'menu_dump':
+                        await this.sendDumpWarnings(chatId, 4);
+                        break;
                     case data === 'menu_alpha':
                         await this.sendAlphaTokens(chatId, 3);
                         break;
@@ -523,6 +541,43 @@ export class TelegramCommandHandler {
         });
     }
 
+    /**
+     * Send a loading placeholder, run a slow task, then replace the
+     * placeholder with the real content. Gives instant feedback.
+     */
+    private async withLoadingMessage<T>(
+        chatId: number,
+        loadingText: string,
+        task: () => Promise<T>,
+        renderResult: (result: T, editMsg: (text: string, opts?: { reply_markup?: TelegramBot.InlineKeyboardMarkup }) => Promise<void>) => Promise<void>,
+    ): Promise<void> {
+        const loadingMsg = await this.bot.sendMessage(chatId, loadingText, { parse_mode: 'HTML' });
+        const msgId = loadingMsg.message_id;
+
+        const result = await task();
+
+        const editMsg = async (text: string, opts?: { reply_markup?: TelegramBot.InlineKeyboardMarkup }): Promise<void> => {
+            try {
+                await this.bot.editMessageText(text, {
+                    chat_id: chatId,
+                    message_id: msgId,
+                    parse_mode: 'HTML',
+                    disable_web_page_preview: true,
+                    ...(opts?.reply_markup ? { reply_markup: opts.reply_markup } : {}),
+                });
+            } catch {
+                // If edit fails (message too old, etc.), send a new message
+                await this.bot.sendMessage(chatId, text, {
+                    parse_mode: 'HTML',
+                    disable_web_page_preview: true,
+                    ...(opts?.reply_markup ? { reply_markup: opts.reply_markup } : {}),
+                });
+            }
+        };
+
+        await renderResult(result, editMsg);
+    }
+
     // ─── Interactive Menu ────────────────────────────────────────────
 
     private async sendMainMenu(chatId: number, title?: string, messageId?: number): Promise<void> {
@@ -598,7 +653,7 @@ export class TelegramCommandHandler {
     private async sendAnalyticsSubMenu(chatId: number, messageId?: number): Promise<void> {
         const text =
             '🧠 <b>Analytics</b>\n\n' +
-            'Deep analysis and alpha signals:';
+            'Deep analysis, alpha signals, and risk warnings:';
         const keyboard: TelegramBot.InlineKeyboardMarkup = {
             inline_keyboard: [
                 [
@@ -607,6 +662,7 @@ export class TelegramCommandHandler {
                 ],
                 [
                     { text: '🔬 Alpha Scanner', callback_data: 'menu_alpha' },
+                    { text: '⚠️ Dump Warnings', callback_data: 'menu_dump' },
                 ],
                 [{ text: '◀️ Back', callback_data: 'nav_menu' }],
             ],
@@ -660,6 +716,7 @@ export class TelegramCommandHandler {
             `/smartmoney [days] — Smart money consensus\n` +
             `/token &lt;symbol&gt; [days] — Token deep dive\n` +
             `/moves [hours] — Real-time whale moves\n` +
+            `/dump [hours] — Whale dump warnings\n` +
             `/alpha [days] — Alpha token scanner\n\n` +
             `<b>Info</b>\n` +
             `/status — Bot uptime &amp; stats\n` +
@@ -851,8 +908,7 @@ export class TelegramCommandHandler {
     }
 
     private async sendFilteredTransactions(chatId: number, type: 'BUY' | 'SELL', count: number): Promise<void> {
-        const all = await this.transactionRepository.getRecent(50);
-        const filtered = all.filter(t => t.type === type).slice(0, count);
+        const filtered = await this.transactionRepository.getRecentByType(type, count);
 
         if (filtered.length === 0) {
             const emoji = type === 'BUY' ? '🟢' : '🔴';
@@ -894,15 +950,14 @@ export class TelegramCommandHandler {
     }
 
     private async sendInsights(chatId: number, days: number): Promise<void> {
-        const report = await this.walletInsightsService.buildReport({
-            days,
-            topN: 5,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Building insights report (${days}d)...</b>`,
+            () => this.buildInsightsReport.execute({ days, topN: 5, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (report.scannedTransactions === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🧠 No data in the last ${days} day(s). Try again later after more transactions are collected.`
             );
             return;
@@ -994,18 +1049,18 @@ export class TelegramCommandHandler {
                 { text: '🐋 Whales', callback_data: 'menu_whales' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     private async sendWhaleWallets(chatId: number, days: number, count: number): Promise<void> {
-        const report = await this.walletInsightsService.buildReport({
-            days,
-            topN: count,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Scanning whale wallets (${days}d)...</b>`,
+            () => this.buildInsightsReport.execute({ days, topN: count, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (report.topWhales.length === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🐋 No qualifying real whale wallets found in the last ${days} day(s).`
             );
             return;
@@ -1060,18 +1115,18 @@ export class TelegramCommandHandler {
                 { text: '🧠 Insights', callback_data: 'menu_insights' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     private async sendProfitWallets(chatId: number, days: number, count: number): Promise<void> {
-        const report = await this.walletInsightsService.buildReport({
-            days,
-            topN: count,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Analyzing profit wallets (${days}d)...</b>`,
+            () => this.buildInsightsReport.execute({ days, topN: count, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (report.topProfitWallets.length === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `💸 No qualifying high-profit wallets found in the last ${days} day(s).`
             );
             return;
@@ -1102,20 +1157,20 @@ export class TelegramCommandHandler {
                 { text: '🧠 Insights', callback_data: 'menu_insights' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     // ─── Smart Money Consensus ──────────────────────────────────────
 
     private async sendSmartMoney(chatId: number, days: number): Promise<void> {
-        const report = await this.walletInsightsService.buildSmartMoneyConsensus({
-            days,
-            topN: 10,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Analyzing smart money consensus (${days}d)...</b>`,
+            () => this.buildSmartMoney.execute({ days, topN: 10, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (report.tokens.length === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🧬 No smart money consensus found in the last ${days} day(s).\n` +
                 `<i>Need at least 2 profitable non-bot wallets converging on the same token.</i>`,
             );
@@ -1159,21 +1214,20 @@ export class TelegramCommandHandler {
                 { text: '🐋 Whales', callback_data: 'menu_whales' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     // ─── Token Deep Dive ────────────────────────────────────────────
 
     private async sendTokenReport(chatId: number, tokenQuery: string, days: number): Promise<void> {
-        const report = await this.walletInsightsService.buildTokenReport({
-            tokenQuery,
-            days,
-            topN: 5,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Analyzing token: ${escapeHtml(tokenQuery)} (${days}d)...</b>`,
+            () => this.buildTokenReport.execute({ tokenQuery, days, topN: 5, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (!report) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🔎 No tracked activity found for <b>${escapeHtml(tokenQuery)}</b> in the last ${days} day(s).\n` +
                 `<i>Try a different symbol or token address.</i>`,
             );
@@ -1235,20 +1289,20 @@ export class TelegramCommandHandler {
                 { text: '🔬 Alpha', callback_data: 'menu_alpha' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     // ─── Whale Moves ────────────────────────────────────────────────
 
     private async sendWhaleMoves(chatId: number, hours: number): Promise<void> {
-        const report = await this.walletInsightsService.buildWhaleMoves({
-            hours,
-            limit: 15,
-            maxTransactions: 5000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Scanning whale moves (${hours}h)...</b>`,
+            () => this.buildWhaleMoves.execute({ hours, limit: 15, maxTransactions: 5000 }),
+            async (report, editMsg) => {
 
         if (report.moves.length === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🐋 No whale moves detected in the last ${hours} hour(s).\n` +
                 `<i>Try widening the window: /moves 12 or /moves 24</i>`,
             );
@@ -1287,20 +1341,66 @@ export class TelegramCommandHandler {
                 { text: '🧠 Insights', callback_data: 'menu_insights' },
             ],
         ]);
+        }); // end withLoadingMessage
+    }
+
+    // ─── Dump Warnings ──────────────────────────────────────────────
+
+    private async sendDumpWarnings(chatId: number, hours: number): Promise<void> {
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Scanning for active whale distribution and dumps (${hours}h)...</b>`,
+            () => this.buildDumpWarnings.execute({ hours, topN: 5 }),
+            async (report, editMsg) => {
+
+            if (report.dumpingTokens.length === 0) {
+                await editMsg(
+                    `✅ <b>Market Clear</b>\n` +
+                    `No severe whale distribution detected in the last ${hours} hour(s).\n` +
+                    `<i>Requires concentrated real-whale selling with net negative flow.</i>`,
+                );
+                return;
+            }
+
+            const tokenLines = report.dumpingTokens.map((t, i) => {
+                const symbol = t.symbol ? escapeHtml(t.symbol) : truncateAddress(t.mint, 4);
+                return (
+                    `${i + 1}. <b>${symbol}</b> 🔴\n` +
+                    `   <code>${t.mint}</code>\n` +
+                    `   Whale Sellers: <b>${t.whaleSellersCount}</b>\n` +
+                    `   Sell Vol: ${formatUsd(t.sellVolumeUsd)}  ·  Buy Vol: ${formatUsd(t.buyVolumeUsd)}\n` +
+                    `   Net Flow: <b>${formatUsd(t.netFlowUsd)}</b>`
+                );
+            });
+
+            const text =
+                `⚠️ <b>WHALE DUMP WARNING (${report.periodHours}h)</b> ⚠️\n` +
+                `<i>Tokens experiencing heavy distribution by profitable whales.</i>\n\n` +
+                `Tokens Scanned: <b>${report.tokensScanned}</b>\n\n` +
+                tokenLines.join('\n\n') +
+                `\n\n<i>Risk Management: Watch these tokens for liquidity drops or strong selling pressure.</i>`;
+
+            await this.sendWithNav(chatId, text, [
+                [
+                    { text: '🧠 Insights', callback_data: 'menu_insights' },
+                    { text: '🔬 Alpha', callback_data: 'menu_alpha' },
+                    { text: '🐋 Whales', callback_data: 'menu_whales' },
+                ],
+            ]);
+        }); // end withLoadingMessage
     }
 
     // ─── Alpha Scanner ──────────────────────────────────────────────
 
     private async sendAlphaTokens(chatId: number, days: number): Promise<void> {
-        const report = await this.walletInsightsService.buildAlphaTokens({
-            days,
-            topN: 8,
-            maxTransactions: 7000,
-        });
+        await this.withLoadingMessage(
+            chatId,
+            `⏳ <b>Scanning for alpha tokens (${days}d)...</b>`,
+            () => this.buildAlphaTokens.execute({ days, topN: 8, maxTransactions: 7000 }),
+            async (report, editMsg) => {
 
         if (report.alphaTokens.length === 0) {
-            await this.sendWithNav(
-                chatId,
+            await editMsg(
                 `🔬 No alpha signals detected in the last ${days} day(s).\n` +
                 `<i>Need smart money accumulating tokens with low wallet counts.</i>`,
             );
@@ -1346,6 +1446,7 @@ export class TelegramCommandHandler {
                 { text: '🧠 Insights', callback_data: 'menu_insights' },
             ],
         ]);
+        }); // end withLoadingMessage
     }
 
     private getDataSpanHours(report: WalletInsightsReport): number {

@@ -5,7 +5,7 @@
 
 import Bottleneck from 'bottleneck';
 import TelegramBot from 'node-telegram-bot-api';
-import { ITelegramService, ISubscriptionRepository, TelegramMessageOptions } from '../../core/interfaces';
+import { ITelegramService, ISubscriptionRepository, TelegramMessageOptions } from '../../domain/ports';
 import {
     AlertPreferences,
     ParsedTransactionDTO,

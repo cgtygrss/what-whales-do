@@ -107,6 +107,7 @@ const transactionSchema = new Schema<TransactionDocument>(
 transactionSchema.index({ timestamp: -1, isWhaleTransaction: 1 });
 transactionSchema.index({ walletAddress: 1, timestamp: -1 });
 transactionSchema.index({ tweeted: 1, isWhaleTransaction: 1 });
+transactionSchema.index({ type: 1, timestamp: -1 });
 
 export const TransactionModel: Model<TransactionDocument> = mongoose.model<TransactionDocument>(
     'Transaction',

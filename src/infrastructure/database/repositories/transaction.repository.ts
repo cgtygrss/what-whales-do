@@ -3,7 +3,7 @@
  * Implements ITransactionRepository interface using MongoDB
  */
 
-import { ITransactionRepository } from '../../../core/interfaces';
+import { ITransactionRepository } from '../../../domain/ports';
 import { TransactionEntity } from '../../../shared/types';
 import { TransactionModel, TransactionDocument } from '../models/transaction.model';
 import logger from '../../../shared/utils/logger';
@@ -83,8 +83,9 @@ export class MongoTransactionRepository implements ITransactionRepository {
     ): Promise<TransactionEntity[]> {
         const docs = await TransactionModel.find({ walletAddress })
             .sort({ timestamp: -1 })
-            .limit(limit);
-        return docs.map(doc => this.toEntity(doc));
+            .limit(limit)
+            .lean();
+        return docs.map(doc => this.toEntity(doc as any));
     }
 
     async getByTimeRange(
@@ -102,8 +103,20 @@ export class MongoTransactionRepository implements ITransactionRepository {
 
         const docs = await TransactionModel.find(query)
             .sort({ timestamp: -1 })
-            .limit(limit);
-        return docs.map(doc => this.toEntity(doc));
+            .limit(limit)
+            .lean();
+        return docs.map(doc => this.toEntity(doc as any));
+    }
+
+    async getRecentByType(
+        type: 'BUY' | 'SELL' | 'SWAP',
+        limit: number = 10
+    ): Promise<TransactionEntity[]> {
+        const docs = await TransactionModel.find({ type })
+            .sort({ timestamp: -1 })
+            .limit(limit)
+            .lean();
+        return docs.map(doc => this.toEntity(doc as any));
     }
 
     async getWhaleTransactions(
@@ -119,15 +132,16 @@ export class MongoTransactionRepository implements ITransactionRepository {
             (query.timestamp as Record<string, unknown>).$lte = until;
         }
 
-        const docs = await TransactionModel.find(query).sort({ timestamp: -1 });
-        return docs.map(doc => this.toEntity(doc));
+        const docs = await TransactionModel.find(query).sort({ timestamp: -1 }).lean();
+        return docs.map(doc => this.toEntity(doc as any));
     }
 
     async getRecent(limit: number = 50): Promise<TransactionEntity[]> {
         const docs = await TransactionModel.find()
             .sort({ timestamp: -1 })
-            .limit(limit);
-        return docs.map(doc => this.toEntity(doc));
+            .limit(limit)
+            .lean();
+        return docs.map(doc => this.toEntity(doc as any));
     }
 
     async markAsTweeted(

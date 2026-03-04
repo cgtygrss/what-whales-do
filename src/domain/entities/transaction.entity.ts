@@ -1,6 +1,6 @@
 /**
  * Transaction Domain Entity
- * Represents a blockchain transaction with business logic
+ * Represents a blockchain transaction with business logic.
  */
 
 import {
@@ -8,6 +8,7 @@ import {
     TransactionType,
     TokenInfo,
     AlertType,
+    AlertQualityMetadata,
 } from '../../shared/types';
 
 export class Transaction implements TransactionEntity {
@@ -26,7 +27,7 @@ export class Transaction implements TransactionEntity {
     public fromToken?: TokenInfo;
     public toToken?: TokenInfo;
     public alertType?: AlertType;
-    public alertMetadata?: TransactionEntity['alertMetadata'];
+    public alertMetadata?: AlertQualityMetadata;
     public tweeted: boolean;
     public tweetId?: string;
     public telegramSent: boolean;
@@ -57,80 +58,49 @@ export class Transaction implements TransactionEntity {
         this.isWhaleTransaction = data.isWhaleTransaction;
     }
 
-    /**
-     * Check if this transaction exceeds a SOL threshold
-     */
     exceedsSolThreshold(threshold: number): boolean {
         return this.amountSol >= threshold;
     }
 
-    /**
-     * Check if this transaction exceeds a USD threshold
-     */
     exceedsUsdThreshold(threshold: number): boolean {
         return this.amountUsd >= threshold;
     }
 
-    /**
-     * Mark as whale transaction
-     */
     markAsWhale(alertType: AlertType = 'WHALE'): void {
         this.isWhaleTransaction = true;
         this.alertType = alertType;
     }
 
-    /**
-     * Mark as high value (not necessarily whale)
-     */
     markAsHighValue(): void {
         this.alertType = 'HIGH_VALUE';
     }
 
-    /**
-     * Record that a tweet was posted
-     */
     recordTweet(tweetId: string): void {
         this.tweeted = true;
         this.tweetId = tweetId;
     }
 
-    /**
-     * Record that a telegram message was sent
-     */
     recordTelegram(messageId: string): void {
         this.telegramSent = true;
         this.telegramMessageId = messageId;
     }
 
-    /**
-     * Check if this is a swap transaction
-     */
     isSwap(): boolean {
         return this.type === 'SWAP';
     }
 
-    /**
-     * Check if this is a buy transaction
-     */
     isBuy(): boolean {
         return this.type === 'BUY';
     }
 
-    /**
-     * Check if this is a sell transaction
-     */
     isSell(): boolean {
         return this.type === 'SELL';
     }
 
-    /**
-     * Get a display-friendly description
-     */
     getDescription(): string {
-        const action = this.type.toLowerCase();
         const amount = `${this.amountSol.toFixed(2)} SOL ($${this.amountUsd.toFixed(2)})`;
         const token = this.tokenSymbol || 'tokens';
-        
+
         switch (this.type) {
             case 'BUY':
                 return `Bought ${token} for ${amount}`;
@@ -142,32 +112,23 @@ export class Transaction implements TransactionEntity {
                 }
                 return `Swapped ${amount} worth of tokens`;
             default:
-                return `${action} ${amount}`;
+                return `${(this.type as string).toLowerCase()} ${amount}`;
         }
     }
 
-    /**
-     * Get time since transaction
-     */
     getAge(): { value: number; unit: 'seconds' | 'minutes' | 'hours' | 'days' } {
         const seconds = Math.floor((Date.now() - this.timestamp.getTime()) / 1000);
-        
+
         if (seconds < 60) return { value: seconds, unit: 'seconds' };
         if (seconds < 3600) return { value: Math.floor(seconds / 60), unit: 'minutes' };
         if (seconds < 86400) return { value: Math.floor(seconds / 3600), unit: 'hours' };
         return { value: Math.floor(seconds / 86400), unit: 'days' };
     }
 
-    /**
-     * Check if transaction was alerted (either tweeted or telegram sent)
-     */
     wasAlerted(): boolean {
         return this.tweeted || this.telegramSent;
     }
 
-    /**
-     * Convert to plain object
-     */
     toEntity(): TransactionEntity {
         return {
             id: this.id,

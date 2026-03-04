@@ -3,7 +3,7 @@
  * Implements IWhaleRepository interface using MongoDB
  */
 
-import { IWhaleRepository } from '../../../core/interfaces';
+import { IWhaleRepository } from '../../../domain/ports';
 import { WhaleEntity } from '../../../shared/types';
 import { WhaleModel, WhaleDocument } from '../models/whale.model';
 import logger from '../../../shared/utils/logger';

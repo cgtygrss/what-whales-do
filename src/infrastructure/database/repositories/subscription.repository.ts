@@ -2,7 +2,7 @@
  * Subscription Repository Implementation
  */
 
-import { ISubscriptionRepository } from '../../../core/interfaces';
+import { ISubscriptionRepository } from '../../../domain/ports';
 import {
     AlertPreferences,
     AlertType,

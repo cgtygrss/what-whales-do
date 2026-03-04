@@ -86,6 +86,7 @@ export function loadConfig(): AppConfig {
                 ? webhookTransactionTypes
                 : ['SWAP'],
             accountAddresses: webhookAccountAddresses,
+            cachedWebhookId: getEnvVar('HELIUS_WEBHOOK_ID', false) || undefined,
         },
 
         // Whale Detection (transaction-size based)

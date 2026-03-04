@@ -3,7 +3,7 @@
  * Implements ITweetGenerator interface
  */
 
-import { ITweetGenerator } from '../../core/interfaces';
+import { ITweetGenerator } from '../../domain/ports';
 import {
     ParsedTransactionDTO,
     TweetContentDTO,

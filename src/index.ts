@@ -1,31 +1,38 @@
 /**
  * 🐋 What Whales Do - Solana Whale Tracker Bot
- * 
+ *
  * A production-ready bot that monitors Solana blockchain for whale activity,
  * saves identified whales to MongoDB, and posts alerts to Twitter/Telegram.
- * 
+ *
  * Architecture: Clean Architecture with Dependency Injection
  */
 
 import { loadConfig } from './infrastructure/config';
 import { connectDatabase, disconnectDatabase } from './infrastructure/database/connection';
 import { container } from './infrastructure/container';
-import { ApplicationService } from './application/services/application.service';
 import {
-    ITwitterService,
-    ITelegramService,
     ITransactionRepository,
     ISubscriptionRepository,
     IWhaleRepository,
+    ITwitterService,
+    ITelegramService,
     ITweetGenerator,
+    IBlockchainService,
     IEventBus,
-} from './core/interfaces';
-import { ProcessTransactionsUseCase, PostAlertUseCase } from './core/use-cases';
+} from './domain/ports';
+import { BuildInsightsReportUseCase } from './application/use-cases/build-insights-report.use-case';
+import { BuildSmartMoneyUseCase } from './application/use-cases/build-smart-money.use-case';
+import { BuildTokenReportUseCase } from './application/use-cases/build-token-report.use-case';
+import { BuildWhaleMovesUseCase } from './application/use-cases/build-whale-moves.use-case';
+import { BuildDumpWarningsUseCase } from './application/use-cases/build-dump-warnings.use-case';
+import { BuildAlphaTokensUseCase } from './application/use-cases/build-alpha-tokens.use-case';
+import { AppLifecycleService } from './application/services/app-lifecycle.service';
+import { WebhookOrchestratorService } from './application/services/webhook-orchestrator.service';
 import { TelegramService } from './infrastructure/notifications/telegram.service';
 import { TelegramCommandHandler } from './presentation/bot/telegram-commands';
 import logger from './shared/utils/logger';
 
-let application: ApplicationService | null = null;
+let lifecycle: AppLifecycleService | null = null;
 let isShuttingDown = false;
 
 /**
@@ -42,17 +49,11 @@ async function bootstrap(): Promise<void> {
         // This must happen first so Render binds the port and Helius
         // webhook requests get a fast 200 response even during cold-start.
         // Incoming webhooks are buffered until the app is fully ready.
-        const earlyApp = new ApplicationService(
-            // Placeholder services — will be replaced after DI container init
-            null as any,
-            { start: async () => {}, stop: async () => {}, sendMessage: async () => ({ success: true, data: '' }), sendWhaleAlert: async () => ({ success: true, data: undefined }), broadcastToSubscribers: async () => ({ success: true, data: 0 }), verifyBot: async () => false, isReady: () => false, getBot: () => null } as any,
-            null as any,
-            null as any,
-            { publish: () => {}, subscribe: () => {}, unsubscribe: () => {} } as any,
+        const earlyLifecycle = new AppLifecycleService(
+            { publish: () => {}, subscribe: () => {}, unsubscribe: () => {} } as IEventBus,
             config,
-            { findAllActive: async () => [] } as any
         );
-        await earlyApp.startHttpServerEarly();
+        await earlyLifecycle.startHttpServerEarly();
 
         // ─── STEP 2: Connect to database ─────────────────────────────
         await connectDatabase({
@@ -63,30 +64,20 @@ async function bootstrap(): Promise<void> {
         // ─── STEP 3: Initialize DI container and real services ───────
         container.initialize(config);
 
-        // Get services from container
-        const twitterService = container.resolve<ITwitterService>('twitterService');
-        const telegramService = container.resolve<ITelegramService>('telegramService');
-        const eventBus = container.resolve<IEventBus>('eventBus');
-        const processTransactionsUseCase = container.resolve<ProcessTransactionsUseCase>('processTransactionsUseCase');
-        const postAlertUseCase = container.resolve<PostAlertUseCase>('postAlertUseCase');
-        const subscriptionRepository = container.resolve<ISubscriptionRepository>('subscriptionRepository');
-
-        // Create the real application service, inheriting the early server
-        application = new ApplicationService(
-            twitterService,
-            telegramService,
-            processTransactionsUseCase,
-            postAlertUseCase,
-            eventBus,
-            config,
-            subscriptionRepository
-        );
+        // Resolve the real lifecycle & orchestrator created by the container
+        lifecycle = container.resolve<AppLifecycleService>('appLifecycle');
+        const orchestrator = container.resolve<WebhookOrchestratorService>('webhookOrchestrator');
 
         // Transfer the already-running HTTP server + buffered payloads
-        application.adoptHttpServer(earlyApp);
+        lifecycle.adoptFrom(earlyLifecycle);
 
-        // Set up Telegram command handlers if enabled
+        // Feed SOL price from the WebhookProcessor poller to HeliusService
+        const blockchainService = container.resolve<IBlockchainService>('blockchainService');
+        lifecycle.onSolPriceUpdate((price) => blockchainService.updateSolPrice(price));
+
+        // ─── STEP 4: Set up Telegram command handlers ────────────────
         if (config.telegram.enabled) {
+            const telegramService = container.resolve<ITelegramService>('telegramService');
             const telegram = telegramService as TelegramService;
             const bot = telegram.getBot();
 
@@ -94,18 +85,24 @@ async function bootstrap(): Promise<void> {
                 const commandHandler = new TelegramCommandHandler(
                     bot,
                     container.resolve<ITransactionRepository>('transactionRepository'),
-                    subscriptionRepository,
+                    container.resolve<ISubscriptionRepository>('subscriptionRepository'),
                     container.resolve<ITweetGenerator>('tweetGenerator'),
-                    twitterService,
+                    container.resolve<ITwitterService>('twitterService'),
+                    container.resolve<BuildInsightsReportUseCase>('buildInsightsReport'),
+                    container.resolve<BuildSmartMoneyUseCase>('buildSmartMoney'),
+                    container.resolve<BuildTokenReportUseCase>('buildTokenReport'),
+                    container.resolve<BuildWhaleMovesUseCase>('buildWhaleMoves'),
+                    container.resolve<BuildDumpWarningsUseCase>('buildDumpWarnings'),
+                    container.resolve<BuildAlphaTokensUseCase>('buildAlphaTokens'),
                     config.telegram,
                     config.premium,
                     container.resolve<IWhaleRepository>('whaleRepository'),
                 );
 
-                // Wire up subscription change callback so ApplicationService
+                // Wire up subscription change callback so the orchestrator
                 // refreshes its subscriber cache immediately
                 commandHandler.setOnSubscriptionChange(() => {
-                    application?.invalidateSubscriberCache();
+                    orchestrator.invalidateSubscriberCache();
                 });
 
                 commandHandler.register();
@@ -113,7 +110,7 @@ async function bootstrap(): Promise<void> {
         }
 
         // Start the application
-        await application.start();
+        await lifecycle.start();
     } catch (error) {
         logger.error('Failed to bootstrap application:', error);
         throw error;
@@ -132,8 +129,8 @@ async function shutdown(): Promise<void> {
     logger.info('Shutting down...');
 
     try {
-        if (application) {
-            await application.stop();
+        if (lifecycle) {
+            await lifecycle.stop();
         }
 
         await disconnectDatabase();

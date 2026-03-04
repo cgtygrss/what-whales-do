@@ -5,15 +5,14 @@
 
 import Bottleneck from 'bottleneck';
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
-import { IBlockchainService } from '../../core/interfaces';
+import { IBlockchainService } from '../../domain/ports';
 import { WalletPortfolioDTO } from '../../shared/types';
 import { HeliusApiError } from '../../shared/errors';
 import logger from '../../shared/utils/logger';
 import { retryWithBackoff } from '../../shared/utils';
 
-// Default SOL price (updated periodically via CoinGecko)
+// Default SOL price — updated externally by WebhookProcessor
 const DEFAULT_SOL_PRICE = 200;
-const SOL_PRICE_UPDATE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 export interface HeliusServiceConfig {
     apiKey: string;
@@ -29,7 +28,11 @@ export class HeliusService implements IBlockchainService {
     private connection: Connection;
     private limiter: Bottleneck;
     private solPrice: number = DEFAULT_SOL_PRICE;
-    private solPriceUpdateTimer: ReturnType<typeof setInterval> | null = null;
+
+    // Balance cache: address → { balanceSol, fetchedAt }
+    private balanceCache: Map<string, { balanceSol: number; fetchedAt: number }> = new Map();
+    private readonly BALANCE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+    private readonly MAX_BALANCE_CACHE_SIZE = 500;
 
     constructor(config: HeliusServiceConfig) {
         this.rpcUrl =
@@ -42,13 +45,16 @@ export class HeliusService implements IBlockchainService {
             maxConcurrent: config.rateLimit?.maxConcurrent ?? 5,
         });
 
-        logger.info('✅ Helius blockchain service initialized');
-
-        // Start periodic SOL price updates
-        this.startSolPriceUpdates();
+        logger.info('✅ Helius blockchain service initialized (lazy RPC — no background polling)');
     }
 
     async getWalletBalance(address: string): Promise<number> {
+        // Check cache first to avoid an RPC credit
+        const cached = this.balanceCache.get(address);
+        if (cached && Date.now() - cached.fetchedAt < this.BALANCE_CACHE_TTL_MS) {
+            return cached.balanceSol;
+        }
+
         try {
             const publicKey = new PublicKey(address);
             const balance = await retryWithBackoff(
@@ -56,7 +62,13 @@ export class HeliusService implements IBlockchainService {
                 3,
                 1000
             );
-            return balance / LAMPORTS_PER_SOL;
+            const balanceSol = balance / LAMPORTS_PER_SOL;
+
+            // Store in cache
+            this.balanceCache.set(address, { balanceSol, fetchedAt: Date.now() });
+            this.evictBalanceCacheIfNeeded();
+
+            return balanceSol;
         } catch (error) {
             logger.error(`Failed to get wallet balance for ${address}:`, error);
             throw new HeliusApiError(`Failed to get wallet balance: ${error}`);
@@ -80,7 +92,7 @@ export class HeliusService implements IBlockchainService {
     }
 
     /**
-     * Update SOL price (can be called by external price service)
+     * Update SOL price (called by WebhookProcessor's single price fetcher)
      */
     updateSolPrice(price: number): void {
         this.solPrice = price;
@@ -88,43 +100,24 @@ export class HeliusService implements IBlockchainService {
     }
 
     /**
-     * Fetch SOL price from CoinGecko and update
+     * Evict oldest entries if balance cache exceeds max size
      */
-    private async fetchSolPrice(): Promise<void> {
-        try {
-            const price = await retryWithBackoff(async () => {
-                const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd');
-                if (!res.ok) throw new Error(`CoinGecko API error: ${res.status}`);
-                const data = await res.json() as { solana?: { usd?: number } };
-                if (!data.solana?.usd) throw new Error('Invalid CoinGecko response');
-                return data.solana.usd;
-            }, 2, 10000);
+    private evictBalanceCacheIfNeeded(): void {
+        if (this.balanceCache.size <= this.MAX_BALANCE_CACHE_SIZE) return;
 
-            this.updateSolPrice(price);
-        } catch (error) {
-            logger.warn('Failed to fetch SOL price for HeliusService, keeping current value:', error);
+        const entries = Array.from(this.balanceCache.entries())
+            .sort((a, b) => a[1].fetchedAt - b[1].fetchedAt);
+        const toRemove = entries.slice(0, entries.length - this.MAX_BALANCE_CACHE_SIZE);
+        for (const [key] of toRemove) {
+            this.balanceCache.delete(key);
         }
     }
 
     /**
-     * Start periodic SOL price updates
-     */
-    private startSolPriceUpdates(): void {
-        // Delay initial fetch by 30s to avoid competing with WebhookProcessor
-        // for CoinGecko free-tier rate limit (30 req/min)
-        setTimeout(() => this.fetchSolPrice(), 30_000);
-        this.solPriceUpdateTimer = setInterval(() => {
-            this.fetchSolPrice();
-        }, SOL_PRICE_UPDATE_INTERVAL_MS);
-    }
-
-    /**
-     * Stop SOL price updates (for cleanup)
+     * Stop operations (for cleanup). No-op now that background polling is removed.
      */
     stopSolPriceUpdates(): void {
-        if (this.solPriceUpdateTimer) {
-            clearInterval(this.solPriceUpdateTimer);
-            this.solPriceUpdateTimer = null;
-        }
+        // No-op — HeliusService no longer runs its own price polling.
+        // SOL price is fed by WebhookProcessor via updateSolPrice().
     }
 }

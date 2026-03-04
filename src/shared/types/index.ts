@@ -197,6 +197,8 @@ export interface WebhookConfig {
     minProcessUsd?: number;
     transactionTypes: string[];
     accountAddresses: string[];
+    /** Pre-seed Helius webhook ID to skip list+hydrate on startup */
+    cachedWebhookId?: string;
 }
 
 export interface AppConfig {

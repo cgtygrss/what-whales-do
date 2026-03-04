@@ -24,6 +24,13 @@ export class WebhookServer {
     private malformedDroppedSinceSummary: number = 0;
     private nonSwapDroppedSinceSummary: number = 0;
 
+    // ── Signature dedup ──────────────────────────────────────────
+    // Prevents the same transaction from being processed twice when
+    // Helius delivers duplicate webhook payloads (common under load).
+    private recentSignatures: Set<string> = new Set();
+    private readonly MAX_RECENT_SIGNATURES = 20_000;
+    private dupDroppedSinceSummary: number = 0;
+
     constructor(config: WebhookServerConfig) {
         this.config = config;
         this.app = express();
@@ -122,18 +129,31 @@ export class WebhookServer {
                     logger.debug(`🔽 Pre-filter: dropped ${droppedCount}/${payload.length} non-SWAP transactions`);
                 }
 
+                // Dedup: drop signatures we've already seen recently.
+                // Helius can deliver duplicates, especially under high load.
+                const dedupedPayloads = swapPayloads.filter(tx => {
+                    if (this.recentSignatures.has(tx.signature)) {
+                        return false;
+                    }
+                    this.recentSignatures.add(tx.signature);
+                    return true;
+                });
+                const dupDropped = swapPayloads.length - dedupedPayloads.length;
+                this.dupDroppedSinceSummary += dupDropped;
+                this.evictSignatureCacheIfNeeded();
+
                 this.batchCountSinceSummary += 1;
                 this.txReceivedSinceSummary += payload.length;
-                this.swapsForwardedSinceSummary += swapPayloads.length;
+                this.swapsForwardedSinceSummary += dedupedPayloads.length;
                 this.malformedDroppedSinceSummary += malformedDroppedCount;
                 this.nonSwapDroppedSinceSummary += droppedCount;
 
                 // Acknowledge immediately (best practice for webhooks)
-                res.status(200).json({ received: true, count: payload.length, forwarded: swapPayloads.length });
+                res.status(200).json({ received: true, count: payload.length, forwarded: dedupedPayloads.length });
 
-                // Process asynchronously — only if there are SWAP transactions
-                if (this.handler && swapPayloads.length > 0) {
-                    this.processWebhook(swapPayloads).catch(err => {
+                // Process asynchronously — only if there are unique SWAP transactions
+                if (this.handler && dedupedPayloads.length > 0) {
+                    this.processWebhook(dedupedPayloads).catch(err => {
                         logger.error('Error processing webhook:', err);
                     });
                 }
@@ -170,6 +190,16 @@ export class WebhookServer {
         }
     }
 
+    /**
+     * Evict oldest signatures when cache exceeds limit
+     */
+    private evictSignatureCacheIfNeeded(): void {
+        if (this.recentSignatures.size <= this.MAX_RECENT_SIGNATURES) return;
+        // Drop the oldest half
+        const sigs = Array.from(this.recentSignatures);
+        this.recentSignatures = new Set(sigs.slice(sigs.length - this.MAX_RECENT_SIGNATURES / 2));
+    }
+
     private startSummaryLogger(): void {
         this.stopSummaryLogger();
 
@@ -178,7 +208,7 @@ export class WebhookServer {
                 return;
             }
 
-            const droppedTotal = this.malformedDroppedSinceSummary + this.nonSwapDroppedSinceSummary;
+            const droppedTotal = this.malformedDroppedSinceSummary + this.nonSwapDroppedSinceSummary + this.dupDroppedSinceSummary;
 
             logger.info(
                 `📊 Webhook traffic (${this.SUMMARY_INTERVAL_MS / 1000}s): batches=${this.batchCountSinceSummary}, received=${this.txReceivedSinceSummary}, forwardedSWAP=${this.swapsForwardedSinceSummary}, dropped=${droppedTotal}`
@@ -186,7 +216,7 @@ export class WebhookServer {
 
             if (droppedTotal > 0) {
                 logger.debug(
-                    `Webhook drop breakdown: malformed=${this.malformedDroppedSinceSummary}, nonSWAP=${this.nonSwapDroppedSinceSummary}`
+                    `Webhook drop breakdown: malformed=${this.malformedDroppedSinceSummary}, nonSWAP=${this.nonSwapDroppedSinceSummary}, duplicates=${this.dupDroppedSinceSummary}`
                 );
             }
 
@@ -195,6 +225,7 @@ export class WebhookServer {
             this.swapsForwardedSinceSummary = 0;
             this.malformedDroppedSinceSummary = 0;
             this.nonSwapDroppedSinceSummary = 0;
+            this.dupDroppedSinceSummary = 0;
         }, this.SUMMARY_INTERVAL_MS);
     }
 
