@@ -60,6 +60,23 @@ const transactionSchema = new Schema<TransactionDocument>(
             type: String,
             enum: ['WHALE', 'HIGH_VALUE'],
         },
+        alertMetadata: {
+            confidenceScore: {
+                type: Number,
+            },
+            reasons: {
+                type: [String],
+            },
+            wallet24hTxCount: {
+                type: Number,
+            },
+            wallet24hVolumeUsd: {
+                type: Number,
+            },
+            walletWhaleScore: {
+                type: Number,
+            },
+        },
         tweeted: {
             type: Boolean,
             default: false,

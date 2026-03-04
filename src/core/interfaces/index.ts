@@ -7,7 +7,9 @@ import {
     WhaleEntity,
     TransactionEntity,
     SubscriptionEntity,
+    AlertPreferences,
     ParsedTransactionDTO,
+    TradingSignalDTO,
     WalletPortfolioDTO,
     TweetContentDTO,
     Result,
@@ -31,13 +33,11 @@ export interface ITransactionRepository {
     findBySignature(signature: string): Promise<TransactionEntity | null>;
     exists(signature: string): Promise<boolean>;
     save(transaction: TransactionEntity): Promise<TransactionEntity>;
-    getUntweeted(limit: number): Promise<TransactionEntity[]>;
     getByWallet(walletAddress: string, limit: number): Promise<TransactionEntity[]>;
     getByTimeRange(since: Date, until?: Date, limit?: number): Promise<TransactionEntity[]>;
     getWhaleTransactions(since: Date, until?: Date): Promise<TransactionEntity[]>;
     getRecent(limit: number): Promise<TransactionEntity[]>;
     markAsTweeted(signature: string, tweetId: string): Promise<TransactionEntity | null>;
-    markAsTelegramed(signature: string, messageId: string): Promise<TransactionEntity | null>;
     getStats(): Promise<{
         total: number;
         whaleTransactions: number;
@@ -48,9 +48,14 @@ export interface ITransactionRepository {
 export interface ISubscriptionRepository {
     findByChatId(chatId: string): Promise<SubscriptionEntity | null>;
     findAllActive(): Promise<SubscriptionEntity[]>;
-    subscribe(chatId: string): Promise<SubscriptionEntity>;
+    subscribe(chatId: string, options?: { trialDays?: number }): Promise<SubscriptionEntity>;
     unsubscribe(chatId: string): Promise<boolean>;
     isSubscribed(chatId: string): Promise<boolean>;
+    activatePaidSubscription(chatId: string, periodDays: number): Promise<SubscriptionEntity | null>;
+    updateAlertPreferences(
+        chatId: string,
+        preferences: Partial<AlertPreferences>
+    ): Promise<SubscriptionEntity | null>;
 }
 
 // ============================================
@@ -72,6 +77,7 @@ export interface ITwitterService {
 export interface ITelegramService {
     sendMessage(chatId: string, text: string, options?: TelegramMessageOptions): Promise<Result<string>>;
     sendWhaleAlert(transaction: ParsedTransactionDTO): Promise<Result<void>>;
+    sendTradingSignal(signal: TradingSignalDTO): Promise<Result<void>>;
     broadcastToSubscribers(text: string): Promise<Result<number>>;
     verifyBot(): Promise<boolean>;
     isReady(): boolean;

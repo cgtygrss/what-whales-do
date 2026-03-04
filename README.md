@@ -9,6 +9,9 @@ A production-ready bot that monitors Solana blockchain for whale activity using 
 - 💾 **Whale Database** - Automatically saves and scores whale wallets in MongoDB
 - 🐦 **Twitter Integration** - Posts engaging whale alerts with multiple templates
 - 📱 **Telegram Bot** - Interactive bot with commands and real-time alerts
+- 📡 **Directional Signal Engine** - BUY/SELL signals from live webhook flow analysis
+- 💳 **Single Paid Plan** - Trial + recurring subscription access model
+- 🎯 **Quality Filtering** - Confidence scoring and per-user alert preferences
 - 📡 **Webhook Mode** - Cost-efficient Helius webhooks (90%+ cost reduction!)
 - 📊 **Statistics Tracking** - Monitors bot performance and activity
 - 🔒 **Production Ready** - Docker, PM2, graceful shutdown, error handling
@@ -88,7 +91,6 @@ npm start
 |----------|-------------|---------|
 | `HELIUS_API_KEY` | Your Helius API key | Required |
 | `MONGO_URI` | MongoDB connection string | Required |
-| `WEBHOOK_ENABLED` | Enable webhook mode | true |
 | `WEBHOOK_PORT` | Port for webhook server | 3000 |
 | `WEBHOOK_PUBLIC_URL` | Public URL for webhooks | - |
 | `WEBHOOK_SECRET` | Auth secret for webhooks | - |
@@ -98,8 +100,14 @@ npm start
 | `WEBHOOK_ACCOUNT_ADDRESSES` | Comma-separated monitored addresses (overrides default Jupiter program) | - |
 | `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 500 |
 | `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 100000 |
+| `MIN_ALERT_QUALITY_SCORE` | Minimum confidence score (0-100) to publish alerts | 60 |
 | `TWITTER_ENABLED` | Enable/disable Twitter posting | false |
 | `TELEGRAM_ENABLED` | Enable/disable Telegram bot | false |
+| `PREMIUM_PRICE_CENTS` | Single plan price (in cents) | 999 |
+| `PREMIUM_CURRENCY` | Subscription currency | USD |
+| `PREMIUM_PERIOD_DAYS` | Subscription period in days | 30 |
+| `PREMIUM_TRIAL_DAYS` | Free trial period in days | 7 |
+| `PREMIUM_WALLET_ADDRESS` | Wallet shown in `/plan` payment instructions | - |
 | `DRY_RUN` | Log instead of posting | false |
 | `LOG_LEVEL` | Logging verbosity | info |
 
@@ -227,25 +235,31 @@ Add the following to your `.env`:
 ```env
 TELEGRAM_ENABLED=true
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
-TELEGRAM_CHAT_ID=your_chat_id   # optional (the bot can discover it from messages if not set)
 ```
 
 Commands supported via Telegram (send to your bot):
 - `/start` - Welcome message
 - `/help` - List of commands
 - `/status` - Basic uptime and DB stats
-- `/stats` - Detailed DB statistics
-- `/last [n]` - Show the last n recent transactions (default 5, max 20)
+- `/plan` - Plan status (trial/paid/expired) + your alert preferences
 - `/menu` - Open the interactive menu
 - `/subscribe` - Subscribe this chat to alerts
 - `/unsubscribe` - Unsubscribe this chat from alerts
+- `/setmin <usd>` - Set your minimum alert size filter
+- `/setquality <0-100>` - Set your minimum confidence score filter
+- `/activate <chat_id> [days]` - Admin-only: manually activate paid access
+- `/recent [n]` - Show the last n recent transactions (default 5, max 10)
+- `/buys [n]` - Recent large buys
+- `/sells [n]` - Recent large sells
+- `/top [n]` - Top large transactions in 24h
 - `/insights [days]` - Whale + profit intelligence dashboard (1-30 days)
 - `/whales [days]` - Real whale wallets (bot-filtered)
 - `/profits [days]` - High-profit wallets (estimated realized PnL)
 
 Notes:
 - The bot runs in polling mode by default (no webhooks), so just supply the bot token and start the app.
-- For production it's recommended to provide `TELEGRAM_CHAT_ID` (a numeric chat id) to ensure alerts are sent to the correct chat.
+- Telegram posts trend-based BUY/SELL signals from recent webhook transaction flow.
+- Telegram whale alerts are only posted when transaction size is above `$1,000,000`.
 
 ## License
 

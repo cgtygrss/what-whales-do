@@ -52,9 +52,4 @@ const logger = winston.createLogger({
     exitOnError: false,
 });
 
-// Create a child logger with context
-export function createContextLogger(context: string): winston.Logger {
-    return logger.child({ context });
-}
-
 export default logger;

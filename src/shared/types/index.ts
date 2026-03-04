@@ -8,6 +8,22 @@
 
 export type TransactionType = 'BUY' | 'SELL' | 'SWAP';
 export type AlertType = 'WHALE' | 'HIGH_VALUE';
+export type SignalDirection = 'BUY' | 'SELL';
+
+export interface AlertQualityMetadata {
+    confidenceScore: number;
+    reasons: string[];
+    wallet24hTxCount?: number;
+    wallet24hVolumeUsd?: number;
+    walletWhaleScore?: number;
+}
+
+export interface AlertPreferences {
+    minAlertUsd: number;
+    minConfidenceScore: number;
+    allowedAlertTypes: AlertType[];
+    allowedTransactionTypes: TransactionType[];
+}
 
 export interface TokenInfo {
     mint: string;
@@ -59,14 +75,21 @@ export interface TransactionEntity {
     telegramSent: boolean;
     telegramMessageId?: string;
     isWhaleTransaction: boolean;
+    alertMetadata?: AlertQualityMetadata;
 }
 
 export interface SubscriptionEntity {
     id?: string;
     chatId: string;
     isActive: boolean;
+    plan: 'STANDARD';
+    isPaid: boolean;
     subscribedAt: Date;
     unsubscribedAt?: Date;
+    trialEndsAt?: Date;
+    paidUntil?: Date;
+    lastPaymentAt?: Date;
+    alertPreferences: AlertPreferences;
 }
 
 // ============================================
@@ -88,6 +111,7 @@ export interface ParsedTransactionDTO {
     fromToken?: TokenInfo;
     toToken?: TokenInfo;
     alertType?: AlertType;
+    alertMetadata?: AlertQualityMetadata;
     raw?: unknown;
 }
 
@@ -100,6 +124,18 @@ export interface WalletPortfolioDTO {
 export interface TweetContentDTO {
     text: string;
     transaction: ParsedTransactionDTO;
+}
+
+export interface TradingSignalDTO {
+    direction: SignalDirection;
+    confidenceScore: number;
+    buyFlowUsd: number;
+    sellFlowUsd: number;
+    netFlowUsd: number;
+    sampleSize: number;
+    windowMinutes: number;
+    reasons: string[];
+    generatedAt: Date;
 }
 
 export interface BotStatsDTO {
@@ -121,14 +157,11 @@ export interface TwitterConfig {
     apiSecret: string;
     accessToken: string;
     accessSecret: string;
-    clientId?: string;
-    clientSecret?: string;
     enabled: boolean;
 }
 
 export interface TelegramConfig {
     botToken: string;
-    chatId: string;
     enabled: boolean;
     adminChatIds?: string[];
 }
@@ -142,7 +175,6 @@ export interface PremiumConfig {
 }
 
 export interface WebhookConfig {
-    enabled: boolean;
     port: number;
     path: string;
     publicUrl: string;
@@ -163,8 +195,8 @@ export interface AppConfig {
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
     alertThresholdUsd: number;
+    minAlertQualityScore: number;
     dbSaveThresholdUsd: number;
-    pollingIntervalMs: number;
     logLevel: string;
     dryRun: boolean;
     premium: PremiumConfig;

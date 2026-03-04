@@ -63,22 +63,18 @@ export function loadConfig(): AppConfig {
             apiSecret: getEnvVar('TWITTER_API_SECRET', false),
             accessToken: getEnvVar('TWITTER_ACCESS_TOKEN', false),
             accessSecret: getEnvVar('TWITTER_ACCESS_SECRET', false),
-            clientId: getEnvVar('TWITTER_CLIENT_ID', false),
-            clientSecret: getEnvVar('TWITTER_CLIENT_SECRET', false),
             enabled: getEnvVarBoolean('TWITTER_ENABLED', false),
         },
 
         // Telegram
         telegram: {
             botToken: getEnvVar('TELEGRAM_BOT_TOKEN', false),
-            chatId: getEnvVar('TELEGRAM_CHAT_ID', false),
             enabled: getEnvVarBoolean('TELEGRAM_ENABLED', false),
             adminChatIds: getEnvVarArray('TELEGRAM_ADMIN_CHAT_IDS'),
         },
 
         // Webhook (Helius)
         webhook: {
-            enabled: getEnvVarBoolean('WEBHOOK_ENABLED', true),
             // Render (and similar PaaS) sets PORT env var — always prefer it
             port: getEnvVarNumber('PORT', getEnvVarNumber('WEBHOOK_PORT', 3000)),
             path: getEnvVar('WEBHOOK_PATH', false) || '/webhook/helius',
@@ -98,10 +94,10 @@ export function loadConfig(): AppConfig {
 
         // Tiered Alerts
         alertThresholdUsd: getEnvVarNumber('ALERT_THRESHOLD_USD', 5000),
+        minAlertQualityScore: getEnvVarNumber('MIN_ALERT_QUALITY_SCORE', 60),
         dbSaveThresholdUsd: getEnvVarNumber('DB_SAVE_THRESHOLD_USD', 5000),
 
         // Bot Settings
-        pollingIntervalMs: getEnvVarNumber('POLLING_INTERVAL_MS', 5000),
         logLevel: getEnvVar('LOG_LEVEL', false) || 'info',
         dryRun: getEnvVarBoolean('DRY_RUN', false),
 
@@ -117,16 +113,3 @@ export function loadConfig(): AppConfig {
 
     return configInstance;
 }
-
-export function getConfig(): AppConfig {
-    if (!configInstance) {
-        return loadConfig();
-    }
-    return configInstance;
-}
-
-export function resetConfig(): void {
-    configInstance = null;
-}
-
-export default { loadConfig, getConfig, resetConfig };

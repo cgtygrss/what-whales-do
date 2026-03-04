@@ -24,7 +24,14 @@ import {
     TransactionReceivedEvent,
     AlertTriggeredEvent,
 } from '../../core/events';
-import { BotStatsDTO, ParsedTransactionDTO, AppConfig } from '../../shared/types';
+import {
+    BotStatsDTO,
+    ParsedTransactionDTO,
+    AppConfig,
+    SignalDirection,
+    SubscriptionEntity,
+    TradingSignalDTO,
+} from '../../shared/types';
 import { WebhookServer, WebhookManager, WebhookProcessor, HeliusWebhookPayload } from '../../infrastructure/webhook';
 import logger from '../../shared/utils/logger';
 
@@ -47,6 +54,18 @@ export class ApplicationService {
     private subscriberCount: number = 0;
     private lastSubscriberCheck: number = 0;
     private readonly SUBSCRIBER_CHECK_INTERVAL = 60_000; // 60 seconds
+
+    // Directional signal engine (webhook-flow based)
+    private signalBuffer: ParsedTransactionDTO[] = [];
+    private lastSignalAt: number = 0;
+    private lastSignalDirection: SignalDirection | null = null;
+    private readonly SIGNAL_WINDOW_MS = 20 * 60 * 1000; // 20 minutes
+    private readonly SIGNAL_MIN_SAMPLE_SIZE = 10;
+    private readonly SIGNAL_MIN_DIRECTIONAL_VOLUME_USD = 300_000;
+    private readonly SIGNAL_MIN_CONFIDENCE = 62;
+    private readonly SIGNAL_REVERSAL_CONFIDENCE = 78;
+    private readonly SIGNAL_COOLDOWN_MS = 8 * 60 * 1000; // 8 minutes
+    private readonly SIGNAL_WHALE_USD = 1_000_000;
 
     private stats: BotStatsDTO = {
         startedAt: new Date(),
@@ -235,10 +254,10 @@ export class ApplicationService {
             }
 
             logger.info('✅ Bot started successfully!');
-            logger.info(`📊 Active subscribers: ${this.subscriberCount}`);
+            logger.info(`📊 Alert-eligible subscribers: ${this.subscriberCount}`);
             if (this.subscriberCount === 0) {
                 logger.info('💡 No subscribers yet — webhook events will still arrive, but alerts are disabled.');
-                logger.info('💡 Have users send /subscribe to the Telegram bot to start receiving whale alerts.');
+                logger.info('💡 Have users send /subscribe and activate plan access to start receiving whale alerts.');
             }
         } catch (error) {
             logger.error('Failed to start bot:', error);
@@ -383,12 +402,31 @@ export class ApplicationService {
     private async refreshSubscriberCount(): Promise<void> {
         try {
             const subs = await this.subscriptionRepository.findAllActive();
-            this.subscriberCount = subs.length;
+            this.subscriberCount = subs.filter((sub) => this.hasAlertAccess(sub)).length;
             this.lastSubscriberCheck = Date.now();
         } catch (error) {
             logger.warn('Failed to check subscriber count:', error);
             // Keep previous count on error
         }
+    }
+
+    private hasAlertAccess(subscription: SubscriptionEntity): boolean {
+        if (!subscription.isActive) {
+            return false;
+        }
+
+        const now = Date.now();
+
+        const isPaidActive =
+            subscription.isPaid
+            && !!subscription.paidUntil
+            && subscription.paidUntil.getTime() > now;
+
+        const isTrialActive =
+            !!subscription.trialEndsAt
+            && subscription.trialEndsAt.getTime() > now;
+
+        return isPaidActive || isTrialActive;
     }
 
     /**
@@ -427,10 +465,167 @@ export class ApplicationService {
 
             this.stats.transactionsProcessed += result.totalProcessed;
             this.stats.whalesDetected += result.newWhales.length;
+
+            if (hasSubscribers && this.config.telegram.enabled && this.telegramService.isReady()) {
+                await this.publishDirectionalSignal(transactions);
+            }
         } catch (error) {
             this.stats.errors++;
             logger.error('Error processing webhook payloads:', error);
         }
+    }
+
+    private async publishDirectionalSignal(transactions: ParsedTransactionDTO[]): Promise<void> {
+        const signal = this.buildDirectionalSignal(transactions);
+        if (!signal) {
+            return;
+        }
+
+        const result = await this.telegramService.sendTradingSignal(signal);
+        if (result.success) {
+            logger.info(
+                `📡 ${signal.direction} signal published (confidence=${signal.confidenceScore}, samples=${signal.sampleSize})`
+            );
+            return;
+        }
+
+        logger.warn(`Failed to publish ${signal.direction} signal:`, result.error);
+    }
+
+    private buildDirectionalSignal(transactions: ParsedTransactionDTO[]): TradingSignalDTO | null {
+        const now = Date.now();
+
+        for (const transaction of transactions) {
+            if (transaction.type === 'BUY' || transaction.type === 'SELL') {
+                this.signalBuffer.push(transaction);
+            }
+        }
+
+        this.signalBuffer = this.signalBuffer.filter((tx) => now - tx.timestamp.getTime() <= this.SIGNAL_WINDOW_MS);
+
+        const directionalTransactions = this.signalBuffer;
+        if (directionalTransactions.length < this.SIGNAL_MIN_SAMPLE_SIZE) {
+            return null;
+        }
+
+        let buyFlowUsd = 0;
+        let sellFlowUsd = 0;
+        let buyCount = 0;
+        let sellCount = 0;
+        let whaleCount = 0;
+
+        for (const transaction of directionalTransactions) {
+            const weightedFlow = transaction.amountUsd * this.getDirectionalWeight(transaction);
+
+            if (transaction.type === 'BUY') {
+                buyFlowUsd += weightedFlow;
+                buyCount++;
+            } else {
+                sellFlowUsd += weightedFlow;
+                sellCount++;
+            }
+
+            if (transaction.amountUsd >= this.SIGNAL_WHALE_USD) {
+                whaleCount++;
+            }
+        }
+
+        const totalDirectionalFlow = buyFlowUsd + sellFlowUsd;
+        if (totalDirectionalFlow < this.SIGNAL_MIN_DIRECTIONAL_VOLUME_USD) {
+            return null;
+        }
+
+        const netFlowUsd = buyFlowUsd - sellFlowUsd;
+        const direction: SignalDirection = netFlowUsd > 0 ? 'BUY' : 'SELL';
+        const flowStrength = Math.abs(netFlowUsd) / totalDirectionalFlow;
+
+        const recentTransactions = directionalTransactions.slice(-Math.min(10, directionalTransactions.length));
+        let recentBuyUsd = 0;
+        let recentSellUsd = 0;
+        for (const tx of recentTransactions) {
+            if (tx.type === 'BUY') {
+                recentBuyUsd += tx.amountUsd;
+            } else {
+                recentSellUsd += tx.amountUsd;
+            }
+        }
+
+        const recentTotalUsd = recentBuyUsd + recentSellUsd;
+        const recentBias = recentTotalUsd > 0
+            ? Math.abs(recentBuyUsd - recentSellUsd) / recentTotalUsd
+            : 0;
+
+        const countTotal = buyCount + sellCount;
+        const countBias = countTotal > 0 ? Math.abs(buyCount - sellCount) / countTotal : 0;
+        const whaleSupport = Math.min(1, whaleCount / 3);
+
+        let confidenceScore = Math.round(
+            (flowStrength * 60)
+            + (recentBias * 20)
+            + (countBias * 10)
+            + (whaleSupport * 10)
+        );
+        confidenceScore = Math.max(0, Math.min(100, confidenceScore));
+
+        if (confidenceScore < this.SIGNAL_MIN_CONFIDENCE) {
+            return null;
+        }
+
+        const inCooldown = now - this.lastSignalAt < this.SIGNAL_COOLDOWN_MS;
+        const directionChanged = this.lastSignalDirection !== direction;
+
+        if (inCooldown && !directionChanged) {
+            return null;
+        }
+
+        if (inCooldown && directionChanged && confidenceScore < this.SIGNAL_REVERSAL_CONFIDENCE) {
+            return null;
+        }
+
+        this.lastSignalAt = now;
+        this.lastSignalDirection = direction;
+
+        const reasons: string[] = [
+            `${buyCount} buy vs ${sellCount} sell transactions in last ${Math.round(this.SIGNAL_WINDOW_MS / 60000)}m`,
+            `Weighted flow: ${Math.round(buyFlowUsd).toLocaleString('en-US')} USD buy vs ${Math.round(sellFlowUsd).toLocaleString('en-US')} USD sell`,
+            `${direction === 'BUY' ? 'Upside' : 'Downside'} pressure ${Math.round(flowStrength * 100)}%`,
+        ];
+
+        if (whaleCount > 0) {
+            reasons.push(`${whaleCount} whale-sized transaction(s) included in trend`);
+        }
+
+        if (recentTransactions.length > 0) {
+            reasons.push(`Recent momentum bias ${Math.round(recentBias * 100)}%`);
+        }
+
+        return {
+            direction,
+            confidenceScore,
+            buyFlowUsd,
+            sellFlowUsd,
+            netFlowUsd,
+            sampleSize: directionalTransactions.length,
+            windowMinutes: Math.round(this.SIGNAL_WINDOW_MS / 60000),
+            reasons,
+            generatedAt: new Date(now),
+        };
+    }
+
+    private getDirectionalWeight(transaction: ParsedTransactionDTO): number {
+        let weight = 1;
+
+        if (transaction.amountUsd >= this.SIGNAL_WHALE_USD) {
+            weight += 0.5;
+        } else if (transaction.amountUsd >= 250_000) {
+            weight += 0.25;
+        }
+
+        if (transaction.alertMetadata?.confidenceScore) {
+            weight += Math.min(0.2, transaction.alertMetadata.confidenceScore / 500);
+        }
+
+        return weight;
     }
 
     // ─── Alert Handling ──────────────────────────────────────────────
@@ -459,6 +654,10 @@ export class ApplicationService {
     private logConfiguration(): void {
         logger.info('Configuration:');
         logger.info(`  - Alert threshold: \$${this.config.alertThresholdUsd} USD`);
+        logger.info(`  - Minimum alert quality: ${this.config.minAlertQualityScore}/100`);
+        logger.info(
+            `  - Signal engine: ${Math.round(this.SIGNAL_WINDOW_MS / 60000)}m window, min ${this.SIGNAL_MIN_SAMPLE_SIZE} tx, confidence >= ${this.SIGNAL_MIN_CONFIDENCE}`
+        );
         logger.info(`  - Min process SOL: ${this.config.webhook.minProcessSol} SOL`);
         logger.info(`  - Min process USD: \$${this.config.webhook.minProcessUsd ?? 0} USD`);
         logger.info(`  - DB save threshold: \$${this.config.dbSaveThresholdUsd} USD`);

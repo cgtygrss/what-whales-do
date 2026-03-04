@@ -7,8 +7,11 @@ import Bottleneck from 'bottleneck';
 import TelegramBot from 'node-telegram-bot-api';
 import { ITelegramService, ISubscriptionRepository, TelegramMessageOptions } from '../../core/interfaces';
 import {
+    AlertPreferences,
     ParsedTransactionDTO,
     Result,
+    SubscriptionEntity,
+    TradingSignalDTO,
     ok,
     err,
     TelegramConfig,
@@ -72,6 +75,16 @@ function formatTelegramAlert(tx: ParsedTransactionDTO): string {
         tokenLine = `🪙  ${escapeHtml(tx.tokenSymbol)}`;
     }
 
+    const confidenceLine = tx.alertMetadata
+        ? `🎯  <b>Confidence:</b> ${tx.alertMetadata.confidenceScore}/100`
+        : '';
+
+    const reasons = tx.alertMetadata?.reasons.slice(0, 2).map((reason) => `• ${escapeHtml(reason)}`) ?? [];
+
+    const contextLine = tx.alertMetadata?.wallet24hTxCount && tx.alertMetadata.wallet24hTxCount > 0
+        ? `📈  24h wallet activity: <b>${tx.alertMetadata.wallet24hTxCount}</b> large tx`
+        : '';
+
     // ── Assemble ─────────────────────────────────────────────
     const lines: string[] = [
         header,
@@ -83,9 +96,128 @@ function formatTelegramAlert(tx: ParsedTransactionDTO): string {
         lines.push(tokenLine);
     }
 
+    if (confidenceLine) {
+        lines.push(confidenceLine);
+    }
+
+    if (contextLine) {
+        lines.push(contextLine);
+    }
+
+    if (reasons.length > 0) {
+        lines.push('🧠  <b>Why this alert</b>', ...reasons);
+    }
+
     lines.push('', `👛  <code>${escapeHtml(wallet)}</code>`);
 
     return lines.join('\n');
+}
+
+function formatTradingSignal(signal: TradingSignalDTO): string {
+    const header = signal.direction === 'BUY'
+        ? '📈 <b>BUY SIGNAL</b> '
+        : '📉 <b>SELL SIGNAL</b> ';
+
+    const netFlowText = `${signal.netFlowUsd >= 0 ? '+' : '-'}${formatUsd(Math.abs(signal.netFlowUsd))}`;
+    const reasons = signal.reasons.slice(0, 4).map((reason) => `• ${escapeHtml(reason)}`);
+
+    const lines = [
+        header,
+        `🎯 <b>Confidence:</b> ${signal.confidenceScore}/100`,
+        `🕒 <b>Window:</b> ${signal.windowMinutes}m  •  <b>Samples:</b> ${signal.sampleSize}`,
+        `🟢 <b>Buy Flow:</b> ${formatUsd(signal.buyFlowUsd)}`,
+        `🔴 <b>Sell Flow:</b> ${formatUsd(signal.sellFlowUsd)}`,
+        `⚖️ <b>Net Flow:</b> ${netFlowText}`,
+    ];
+
+    if (reasons.length > 0) {
+        lines.push('', '🧠 <b>Signal Readout</b>', ...reasons);
+    }
+
+    lines.push('', '⚠️ Educational signal only, not financial advice.');
+
+    return lines.join('\n');
+}
+
+const DEFAULT_ALERT_PREFERENCES: AlertPreferences = {
+    minAlertUsd: 5000,
+    minConfidenceScore: 60,
+    allowedAlertTypes: ['WHALE', 'HIGH_VALUE'],
+    allowedTransactionTypes: ['BUY', 'SELL', 'SWAP'],
+};
+
+const TELEGRAM_WHALE_ALERT_MIN_USD = 1_000_000;
+
+function hasAlertAccess(subscription: SubscriptionEntity, at: Date = new Date()): boolean {
+    if (!subscription.isActive) {
+        return false;
+    }
+
+    if (subscription.isPaid && subscription.paidUntil && subscription.paidUntil > at) {
+        return true;
+    }
+
+    if (subscription.trialEndsAt && subscription.trialEndsAt > at) {
+        return true;
+    }
+
+    return false;
+}
+
+function getAlertPreferences(subscription: SubscriptionEntity): AlertPreferences {
+    return {
+        ...DEFAULT_ALERT_PREFERENCES,
+        ...subscription.alertPreferences,
+    };
+}
+
+function shouldSendToSubscriber(subscription: SubscriptionEntity, tx: ParsedTransactionDTO): boolean {
+    if (!hasAlertAccess(subscription)) {
+        return false;
+    }
+
+    const preferences = getAlertPreferences(subscription);
+
+    if (tx.amountUsd < preferences.minAlertUsd) {
+        return false;
+    }
+
+    if (!preferences.allowedTransactionTypes.includes(tx.type)) {
+        return false;
+    }
+
+    if (tx.alertType && !preferences.allowedAlertTypes.includes(tx.alertType)) {
+        return false;
+    }
+
+    const confidence = tx.alertMetadata?.confidenceScore ?? 0;
+    if (confidence < preferences.minConfidenceScore) {
+        return false;
+    }
+
+    return true;
+}
+
+function shouldSendSignalToSubscriber(
+    subscription: SubscriptionEntity,
+    signal: TradingSignalDTO
+): boolean {
+    if (!hasAlertAccess(subscription)) {
+        return false;
+    }
+
+    const preferences = getAlertPreferences(subscription);
+    const totalDirectionalFlow = signal.buyFlowUsd + signal.sellFlowUsd;
+
+    if (signal.confidenceScore < preferences.minConfidenceScore) {
+        return false;
+    }
+
+    if (totalDirectionalFlow < preferences.minAlertUsd) {
+        return false;
+    }
+
+    return true;
 }
 
 export interface TelegramServiceConfig extends TelegramConfig {
@@ -234,6 +366,17 @@ export class TelegramService implements ITelegramService {
 
     async sendWhaleAlert(transaction: ParsedTransactionDTO): Promise<Result<void>> {
         try {
+            if (transaction.alertType !== 'WHALE') {
+                return ok(undefined);
+            }
+
+            if (transaction.amountUsd < TELEGRAM_WHALE_ALERT_MIN_USD) {
+                logger.debug(
+                    `Skipping Telegram whale alert below $${TELEGRAM_WHALE_ALERT_MIN_USD.toLocaleString('en-US')}: ${transaction.signature}`
+                );
+                return ok(undefined);
+            }
+
             const text = formatTelegramAlert(transaction);
 
             // Create inline keyboard with Solscan link
@@ -254,7 +397,13 @@ export class TelegramService implements ITelegramService {
             }
 
             let sent = 0;
+            let skipped = 0;
             for (const sub of subscribers) {
+                if (!shouldSendToSubscriber(sub, transaction)) {
+                    skipped++;
+                    continue;
+                }
+
                 const result = await this.sendMessage(sub.chatId, text, {
                     parseMode: 'HTML',
                     replyMarkup: keyboard,
@@ -264,11 +413,54 @@ export class TelegramService implements ITelegramService {
                 }
             }
 
-            logger.info(`📣 Alert sent to ${sent}/${subscribers.length} subscriber(s)`);
+            logger.info(`📣 Alert sent to ${sent}/${subscribers.length} subscriber(s) (skipped ${skipped} by plan/preferences)`);
 
             return ok(undefined);
         } catch (error) {
             logger.error('Failed to send alert:', error);
+            return err(
+                error instanceof Error
+                    ? error
+                    : new TelegramApiError(String(error))
+            );
+        }
+    }
+
+    async sendTradingSignal(signal: TradingSignalDTO): Promise<Result<void>> {
+        try {
+            const text = formatTradingSignal(signal);
+            const subscribers = await this.subscriptionRepository.findAllActive();
+
+            if (subscribers.length === 0) {
+                logger.debug('No active subscribers, skipping trading signal');
+                return ok(undefined);
+            }
+
+            let sent = 0;
+            let skipped = 0;
+
+            for (const sub of subscribers) {
+                if (!shouldSendSignalToSubscriber(sub, signal)) {
+                    skipped++;
+                    continue;
+                }
+
+                const result = await this.sendMessage(sub.chatId, text, {
+                    parseMode: 'HTML',
+                });
+
+                if (result.success) {
+                    sent++;
+                }
+            }
+
+            logger.info(
+                `📡 ${signal.direction} signal sent to ${sent}/${subscribers.length} subscriber(s) (skipped ${skipped})`
+            );
+
+            return ok(undefined);
+        } catch (error) {
+            logger.error('Failed to send trading signal:', error);
             return err(
                 error instanceof Error
                     ? error

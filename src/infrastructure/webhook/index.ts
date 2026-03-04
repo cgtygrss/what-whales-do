@@ -2,7 +2,7 @@
  * Webhook Infrastructure Exports
  */
 
-export { WebhookServer, type WebhookHandler } from './webhook.server';
-export { WebhookManager, type WebhookManagerConfig } from './webhook.manager';
-export { WebhookProcessor, type WebhookProcessorConfig } from './webhook.processor';
-export * from './webhook.types';
+export { WebhookServer } from './webhook.server';
+export { WebhookManager } from './webhook.manager';
+export { WebhookProcessor } from './webhook.processor';
+export type { HeliusWebhookPayload } from './webhook.types';

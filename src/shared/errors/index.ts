@@ -28,40 +28,6 @@ export class AppError extends Error {
 }
 
 // ============================================
-// Domain Errors
-// ============================================
-
-export class WhaleNotFoundError extends AppError {
-    constructor(address: string) {
-        super(
-            `Whale with address ${address} not found`,
-            'WHALE_NOT_FOUND',
-            404
-        );
-    }
-}
-
-export class TransactionNotFoundError extends AppError {
-    constructor(signature: string) {
-        super(
-            `Transaction with signature ${signature} not found`,
-            'TRANSACTION_NOT_FOUND',
-            404
-        );
-    }
-}
-
-export class DuplicateTransactionError extends AppError {
-    constructor(signature: string) {
-        super(
-            `Transaction ${signature} already exists`,
-            'DUPLICATE_TRANSACTION',
-            409
-        );
-    }
-}
-
-// ============================================
 // Infrastructure Errors
 // ============================================
 
@@ -89,31 +55,8 @@ export class TelegramApiError extends AppError {
     }
 }
 
-// ============================================
-// Validation Errors
-// ============================================
-
-export class ValidationError extends AppError {
-    constructor(message: string, context?: Record<string, unknown>) {
-        super(message, 'VALIDATION_ERROR', 400, true, context);
-    }
-}
-
 export class ConfigurationError extends AppError {
     constructor(message: string) {
         super(message, 'CONFIGURATION_ERROR', 500, false);
-    }
-}
-
-// ============================================
-// Rate Limiting Errors
-// ============================================
-
-export class RateLimitError extends AppError {
-    public readonly retryAfter?: number;
-
-    constructor(message: string = 'Rate limit exceeded', retryAfter?: number) {
-        super(message, 'RATE_LIMIT_ERROR', 429, true, { retryAfter });
-        this.retryAfter = retryAfter;
     }
 }

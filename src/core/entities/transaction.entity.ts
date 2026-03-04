@@ -26,6 +26,7 @@ export class Transaction implements TransactionEntity {
     public fromToken?: TokenInfo;
     public toToken?: TokenInfo;
     public alertType?: AlertType;
+    public alertMetadata?: TransactionEntity['alertMetadata'];
     public tweeted: boolean;
     public tweetId?: string;
     public telegramSent: boolean;
@@ -48,6 +49,7 @@ export class Transaction implements TransactionEntity {
         this.fromToken = data.fromToken;
         this.toToken = data.toToken;
         this.alertType = data.alertType;
+        this.alertMetadata = data.alertMetadata;
         this.tweeted = data.tweeted;
         this.tweetId = data.tweetId;
         this.telegramSent = data.telegramSent;
@@ -183,6 +185,7 @@ export class Transaction implements TransactionEntity {
             fromToken: this.fromToken,
             toToken: this.toToken,
             alertType: this.alertType,
+            alertMetadata: this.alertMetadata,
             tweeted: this.tweeted,
             tweetId: this.tweetId,
             telegramSent: this.telegramSent,

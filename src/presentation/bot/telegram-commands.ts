@@ -11,7 +11,14 @@ import {
     ITweetGenerator,
     ITwitterService,
 } from '../../core/interfaces';
-import { ParsedTransactionDTO, TelegramConfig, TransactionEntity } from '../../shared/types';
+import {
+    AlertPreferences,
+    AppConfig,
+    ParsedTransactionDTO,
+    SubscriptionEntity,
+    TelegramConfig,
+    TransactionEntity,
+} from '../../shared/types';
 import {
     getSolscanTxUrl,
     getSolscanWalletUrl,
@@ -24,6 +31,7 @@ import {
 import {
     WalletInsightsReport,
     WalletInsightsService,
+    SmartMoneyTokenEntry,
 } from '../../application/services/wallet-insights.service';
 import logger from '../../shared/utils/logger';
 
@@ -47,6 +55,7 @@ export class TelegramCommandHandler {
     private onSubscriptionChange: OnSubscriptionChange | null = null;
     private adminChatIds: Set<string>;
     private walletInsightsService: WalletInsightsService;
+    private readonly premiumConfig: AppConfig['premium'];
 
     constructor(
         private readonly bot: TelegramBot,
@@ -55,9 +64,17 @@ export class TelegramCommandHandler {
         private readonly tweetGenerator: ITweetGenerator,
         private readonly twitterService: ITwitterService,
         telegramConfig?: Pick<TelegramConfig, 'adminChatIds'>,
+        premiumConfig?: AppConfig['premium'],
     ) {
         this.adminChatIds = new Set(telegramConfig?.adminChatIds ?? []);
         this.walletInsightsService = new WalletInsightsService(this.transactionRepository);
+        this.premiumConfig = premiumConfig ?? {
+            priceCents: 999,
+            currency: 'USD',
+            periodDays: 30,
+            trialDays: 7,
+            walletAddress: undefined,
+        };
     }
 
     /**
@@ -82,22 +99,30 @@ export class TelegramCommandHandler {
         // /start — auto-subscribe and show welcome
         this.bot.onText(/^\/start(@\w+)?$/i, async (msg) => {
             const chatId = String(msg.chat.id);
-            const isSubscribed = await this.subscriptionRepository.isSubscribed(chatId);
+            const existing = await this.subscriptionRepository.findByChatId(chatId);
 
             const isPrivate = msg.chat.type === 'private';
             const name = isPrivate
                 ? msg.from?.first_name || 'there'
                 : msg.chat.title || 'everyone';
 
-            if (!isSubscribed) {
-                await this.subscriptionRepository.subscribe(chatId);
+            const subscription = await this.subscriptionRepository.subscribe(chatId, {
+                trialDays: this.premiumConfig.trialDays,
+            });
+
+            if (!existing || !existing.isActive) {
                 this.onSubscriptionChange?.();
             }
 
+            const planStatus = this.formatPlanStatusLine(subscription);
+            const monthlyPrice = (this.premiumConfig.priceCents / 100).toFixed(2);
+
             const welcome =
                 `🐋 <b>What Whales Do</b>\n\n` +
-                `Hey ${escapeHtml(name)}! You're now subscribed to real-time whale alerts on Solana.\n\n` +
-                `You'll get notified when large swaps happen — buys, sells, and token swaps worth thousands of dollars.\n\n` +
+                `Hey ${escapeHtml(name)}! You're connected to high-quality whale alerts on Solana.\n\n` +
+                `${planStatus}\n` +
+                `💳 Single plan: <b>${monthlyPrice} ${escapeHtml(this.premiumConfig.currency)} / ${this.premiumConfig.periodDays}d</b>\n\n` +
+                `You'll receive filtered, high-confidence alerts for large buys, sells, and swaps.\n\n` +
                 `Use the menu below to explore. 👇`;
 
             await this.sendMainMenu(msg.chat.id, welcome);
@@ -110,6 +135,10 @@ export class TelegramCommandHandler {
                 `<b>Alerts</b>\n` +
                 `/subscribe — Subscribe to whale alerts\n` +
                 `/unsubscribe — Stop receiving alerts\n\n` +
+                `<b>Plan &amp; Preferences</b>\n` +
+                `/plan — Show your plan access and trial/payment status\n` +
+                `/setmin &lt;usd&gt; — Minimum alert size for your chat\n` +
+                `/setquality &lt;0-100&gt; — Minimum confidence score\n\n` +
                 `<b>Explore</b>\n` +
                 `/recent — Last 5 large transactions\n` +
                 `/buys — Recent large buys\n` +
@@ -119,6 +148,11 @@ export class TelegramCommandHandler {
                 `/whales [days] — Real whale wallets (bot-filtered)\n` +
                 `/profits [days] — High-profit wallets\n` +
                 `/wallet &lt;address&gt; — Lookup a wallet's history\n\n` +
+                `<b>Advanced Reports</b>\n` +
+                `/smartmoney [days] — Smart money consensus\n` +
+                `/token &lt;symbol&gt; [days] — Token deep dive\n` +
+                `/moves [hours] — Real-time whale moves\n` +
+                `/alpha [days] — Alpha token scanner\n\n` +
                 `<b>Info</b>\n` +
                 `/status — Bot uptime &amp; stats\n` +
                 `/menu — Interactive menu\n` +
@@ -129,6 +163,100 @@ export class TelegramCommandHandler {
         // /status — bot health + subscriber count
         this.bot.onText(/^\/status(@\w+)?$/i, async (msg) => {
             await this.sendStatusMessage(msg.chat.id);
+        });
+
+        // /plan — user plan status and pricing
+        this.bot.onText(/^\/plan(@\w+)?$/i, async (msg) => {
+            await this.sendPlanStatus(msg.chat.id);
+        });
+
+        // /setmin <usd> — minimum alert size preference
+        this.bot.onText(/^\/setmin(?:@\w+)?\s+(\d+(?:\.\d+)?)$/i, async (msg, match) => {
+            const chatId = String(msg.chat.id);
+            const parsedAmount = Number(match?.[1]);
+
+            if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
+                await this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /setmin <usd_amount>');
+                return;
+            }
+
+            await this.ensureSubscription(chatId);
+            const updated = await this.subscriptionRepository.updateAlertPreferences(chatId, {
+                minAlertUsd: parsedAmount,
+            });
+
+            if (!updated) {
+                await this.bot.sendMessage(msg.chat.id, '⚠️ Could not update preferences right now.');
+                return;
+            }
+
+            await this.bot.sendMessage(
+                msg.chat.id,
+                `✅ Minimum alert amount set to <b>${formatUsd(updated.alertPreferences.minAlertUsd)}</b>.`,
+                { parse_mode: 'HTML' }
+            );
+        });
+
+        // /setquality <0-100> — minimum confidence preference
+        this.bot.onText(/^\/setquality(?:@\w+)?\s+(\d{1,3})$/i, async (msg, match) => {
+            const chatId = String(msg.chat.id);
+            const parsedScore = Number(match?.[1]);
+
+            if (Number.isNaN(parsedScore) || parsedScore < 0 || parsedScore > 100) {
+                await this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /setquality <0-100>');
+                return;
+            }
+
+            await this.ensureSubscription(chatId);
+            const updated = await this.subscriptionRepository.updateAlertPreferences(chatId, {
+                minConfidenceScore: parsedScore,
+            });
+
+            if (!updated) {
+                await this.bot.sendMessage(msg.chat.id, '⚠️ Could not update preferences right now.');
+                return;
+            }
+
+            await this.bot.sendMessage(
+                msg.chat.id,
+                `✅ Minimum confidence score set to <b>${updated.alertPreferences.minConfidenceScore}/100</b>.`,
+                { parse_mode: 'HTML' }
+            );
+        });
+
+        // /activate <chatId> [days] — admin-only manual payment activation
+        this.bot.onText(/^\/activate(?:@\w+)?\s+(-?\d+)(?:\s+(\d+))?$/i, async (msg, match) => {
+            const adminChatId = String(msg.chat.id);
+            if (this.adminChatIds.size > 0 && !this.adminChatIds.has(adminChatId)) {
+                await this.bot.sendMessage(msg.chat.id, '⛔ Only admins can activate subscriptions.');
+                return;
+            }
+
+            const targetChatId = match?.[1];
+            const periodDays = match?.[2] ? Number(match[2]) : this.premiumConfig.periodDays;
+
+            if (!targetChatId || Number.isNaN(periodDays) || periodDays <= 0) {
+                await this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /activate <chat_id> [days]');
+                return;
+            }
+
+            const activated = await this.subscriptionRepository.activatePaidSubscription(
+                targetChatId,
+                periodDays
+            );
+
+            if (!activated) {
+                await this.bot.sendMessage(msg.chat.id, `⚠️ Could not activate ${targetChatId}.`);
+                return;
+            }
+
+            this.onSubscriptionChange?.();
+
+            await this.bot.sendMessage(
+                msg.chat.id,
+                `✅ Activated ${escapeHtml(targetChatId)} for <b>${periodDays}</b> day(s).\nValid until: <b>${this.formatDateTime(activated.paidUntil)}</b>`,
+                { parse_mode: 'HTML' }
+            );
         });
 
         // /recent [N] — last N transactions (default 5, max 10)
@@ -173,6 +301,44 @@ export class TelegramCommandHandler {
             await this.sendProfitWallets(msg.chat.id, days, 7);
         });
 
+        // /smartmoney [days] — smart money consensus
+        this.bot.onText(/^\/smartmoney(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
+            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 7));
+            await this.sendSmartMoney(msg.chat.id, days);
+        });
+
+        // /token <symbol|address> [days] — token deep dive
+        this.bot.onText(/^\/token(?:@\w+)?\s+(\S+)(?:\s+(\d+))?$/i, async (msg, match) => {
+            const tokenQuery = match?.[1];
+            if (!tokenQuery) {
+                this.bot.sendMessage(msg.chat.id, '⚠️ Usage: /token <symbol_or_address> [days]');
+                return;
+            }
+            const days = Math.min(30, Math.max(1, match?.[2] ? parseInt(match[2], 10) : 7));
+            await this.sendTokenReport(msg.chat.id, tokenQuery, days);
+        });
+
+        // /token without args — show usage
+        this.bot.onText(/^\/token(@\w+)?$/i, (msg) => {
+            this.bot.sendMessage(
+                msg.chat.id,
+                '⚠️ Please provide a token symbol or mint address.\n\nUsage: <code>/token &lt;symbol&gt; [days]</code>\nExample: <code>/token BONK 7</code>',
+                { parse_mode: 'HTML' },
+            );
+        });
+
+        // /moves [hours] — real-time whale moves
+        this.bot.onText(/^\/moves(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
+            const hours = Math.min(48, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 6));
+            await this.sendWhaleMoves(msg.chat.id, hours);
+        });
+
+        // /alpha [days] — alpha token scanner
+        this.bot.onText(/^\/alpha(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
+            const days = Math.min(14, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 3));
+            await this.sendAlphaTokens(msg.chat.id, days);
+        });
+
         // /wallet <address> — lookup a wallet's recent transactions
         this.bot.onText(/^\/wallet(?:@\w+)?\s+([A-Za-z0-9]{32,44})$/i, async (msg, match) => {
             const address = match?.[1];
@@ -195,18 +361,17 @@ export class TelegramCommandHandler {
         // /subscribe
         this.bot.onText(/^\/subscribe(@\w+)?$/i, async (msg) => {
             const chatId = String(msg.chat.id);
-            const isSubscribed = await this.subscriptionRepository.isSubscribed(chatId);
+            const subscription = await this.subscriptionRepository.subscribe(chatId, {
+                trialDays: this.premiumConfig.trialDays,
+            });
 
-            if (isSubscribed) {
-                this.bot.sendMessage(msg.chat.id, '🔔 You\'re already subscribed to whale alerts.');
-                return;
-            }
-
-            await this.subscriptionRepository.subscribe(chatId);
             this.onSubscriptionChange?.();
+
+            const statusLine = this.formatPlanStatusLine(subscription);
             this.bot.sendMessage(
                 msg.chat.id,
-                '🔔 Subscribed! You\'ll now receive whale alerts in real-time.\nUse /unsubscribe to stop.',
+                `🔔 Subscription active.\n${statusLine}\nUse /plan to view billing status and /setquality to tune alerts.`,
+                { parse_mode: 'HTML' }
             );
         });
 
@@ -245,6 +410,9 @@ export class TelegramCommandHandler {
                     case data === 'menu_status':
                         await this.sendStatusMessage(chatId);
                         break;
+                    case data === 'menu_plan':
+                        await this.sendPlanStatus(chatId);
+                        break;
                     case data === 'menu_recent':
                         await this.sendRecentTransactions(chatId, 5);
                         break;
@@ -259,6 +427,15 @@ export class TelegramCommandHandler {
                         break;
                     case data === 'menu_insights':
                         await this.sendInsights(chatId, 7);
+                        break;
+                    case data === 'menu_smartmoney':
+                        await this.sendSmartMoney(chatId, 7);
+                        break;
+                    case data === 'menu_moves':
+                        await this.sendWhaleMoves(chatId, 6);
+                        break;
+                    case data === 'menu_alpha':
+                        await this.sendAlphaTokens(chatId, 3);
                         break;
                     case data === 'menu_subscribe':
                         await this.handleSubscribeCallback(chatId);
@@ -302,9 +479,17 @@ export class TelegramCommandHandler {
                 ],
                 [
                     { text: '🧠 Insights', callback_data: 'menu_insights' },
+                    { text: '🧬 Smart Money', callback_data: 'menu_smartmoney' },
+                ],
+                [
+                    { text: '🐋 Whale Moves', callback_data: 'menu_moves' },
+                    { text: '🔬 Alpha Scanner', callback_data: 'menu_alpha' },
                 ],
                 [
                     { text: '📊 Status', callback_data: 'menu_status' },
+                    { text: '💳 Plan', callback_data: 'menu_plan' },
+                ],
+                [
                     isSubscribed
                         ? { text: '🔕 Unsubscribe', callback_data: 'menu_unsubscribe' }
                         : { text: '🔔 Subscribe', callback_data: 'menu_subscribe' },
@@ -329,7 +514,9 @@ export class TelegramCommandHandler {
 
         const stats = await this.transactionRepository.getStats();
         const subs = await this.subscriptionRepository.findAllActive();
-        const isSubscribed = await this.subscriptionRepository.isSubscribed(String(chatId));
+        const eligibleSubs = subs.filter((sub) => this.hasAlertAccess(sub));
+        const userSubscription = await this.subscriptionRepository.findByChatId(String(chatId));
+        const planLine = this.formatPlanStatusLine(userSubscription);
 
         const text =
             `📊 <b>Bot Status</b>\n\n` +
@@ -337,8 +524,128 @@ export class TelegramCommandHandler {
             `📦  Transactions tracked: <b>${stats.total}</b>\n` +
             `🐋  Whale transactions: <b>${stats.whaleTransactions}</b>\n` +
             `📰  Tweets posted: <b>${stats.tweeted}</b>\n` +
-            `👥  Active subscribers: <b>${subs.length}</b>\n\n` +
-            `🔔  Your status: ${isSubscribed ? '<b>Subscribed ✅</b>' : '<b>Not subscribed ❌</b>'}`;
+            `👥  Active chats: <b>${subs.length}</b>\n` +
+            `🎯  Alert-eligible chats: <b>${eligibleSubs.length}</b>\n\n` +
+            `${planLine}`;
+
+        await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+    }
+
+    private hasAlertAccess(subscription: SubscriptionEntity | null | undefined): boolean {
+        if (!subscription || !subscription.isActive) {
+            return false;
+        }
+
+        const now = Date.now();
+        const paidActive =
+            subscription.isPaid
+            && !!subscription.paidUntil
+            && subscription.paidUntil.getTime() > now;
+        const trialActive =
+            !!subscription.trialEndsAt
+            && subscription.trialEndsAt.getTime() > now;
+
+        return paidActive || trialActive;
+    }
+
+    private getEffectivePreferences(subscription: SubscriptionEntity | null | undefined): AlertPreferences {
+        return {
+            minAlertUsd: 5000,
+            minConfidenceScore: 60,
+            allowedAlertTypes: ['WHALE', 'HIGH_VALUE'],
+            allowedTransactionTypes: ['BUY', 'SELL', 'SWAP'],
+            ...(subscription?.alertPreferences ?? {}),
+        };
+    }
+
+    private formatDateTime(date?: Date): string {
+        if (!date) {
+            return '—';
+        }
+        return date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    }
+
+    private getRemainingDays(date?: Date): number {
+        if (!date) {
+            return 0;
+        }
+
+        const diff = date.getTime() - Date.now();
+        if (diff <= 0) {
+            return 0;
+        }
+
+        return Math.ceil(diff / (24 * 60 * 60 * 1000));
+    }
+
+    private formatPlanStatusLine(subscription: SubscriptionEntity | null | undefined): string {
+        if (!subscription || !subscription.isActive) {
+            return '🔔 <b>Status:</b> Not subscribed';
+        }
+
+        if (subscription.isPaid && subscription.paidUntil && subscription.paidUntil > new Date()) {
+            const remaining = this.getRemainingDays(subscription.paidUntil);
+            return `💳 <b>Plan:</b> STANDARD (paid, ${remaining} day(s) left)`;
+        }
+
+        if (subscription.trialEndsAt && subscription.trialEndsAt > new Date()) {
+            const remaining = this.getRemainingDays(subscription.trialEndsAt);
+            return `🆓 <b>Plan:</b> Trial (${remaining} day(s) left)`;
+        }
+
+        return '⚠️ <b>Plan:</b> Access expired. Use /plan for payment instructions.';
+    }
+
+    private async ensureSubscription(chatId: string): Promise<SubscriptionEntity> {
+        const existing = await this.subscriptionRepository.findByChatId(chatId);
+        if (existing) {
+            return existing;
+        }
+
+        const created = await this.subscriptionRepository.subscribe(chatId, {
+            trialDays: this.premiumConfig.trialDays,
+        });
+        this.onSubscriptionChange?.();
+        return created;
+    }
+
+    private async sendPlanStatus(chatId: number): Promise<void> {
+        const chatIdStr = String(chatId);
+        const subscription = await this.subscriptionRepository.findByChatId(chatIdStr);
+
+        if (!subscription) {
+            const monthlyPrice = (this.premiumConfig.priceCents / 100).toFixed(2);
+            await this.bot.sendMessage(
+                chatId,
+                `💳 <b>Single Plan</b>\n\n` +
+                `Price: <b>${monthlyPrice} ${escapeHtml(this.premiumConfig.currency)}</b> every <b>${this.premiumConfig.periodDays} days</b>\n` +
+                `Trial: <b>${this.premiumConfig.trialDays} days</b>\n\n` +
+                `Use /subscribe to start your trial.`,
+                { parse_mode: 'HTML' }
+            );
+            return;
+        }
+
+        const preferences = this.getEffectivePreferences(subscription);
+        const monthlyPrice = (this.premiumConfig.priceCents / 100).toFixed(2);
+        const paymentHint = this.premiumConfig.walletAddress
+            ? `Payment wallet: <code>${escapeHtml(this.premiumConfig.walletAddress)}</code>\n`
+            : '';
+
+        const text =
+            `💳 <b>Your Plan</b>\n\n` +
+            `${this.formatPlanStatusLine(subscription)}\n` +
+            `Plan price: <b>${monthlyPrice} ${escapeHtml(this.premiumConfig.currency)}</b> / ${this.premiumConfig.periodDays}d\n` +
+            `Paid until: <b>${this.formatDateTime(subscription.paidUntil)}</b>\n` +
+            `Trial until: <b>${this.formatDateTime(subscription.trialEndsAt)}</b>\n` +
+            `Last payment: <b>${this.formatDateTime(subscription.lastPaymentAt)}</b>\n\n` +
+            `<b>Your Alert Preferences</b>\n` +
+            `• Min size: <b>${formatUsd(preferences.minAlertUsd)}</b>\n` +
+            `• Min confidence: <b>${preferences.minConfidenceScore}/100</b>\n` +
+            `• Tx types: <b>${preferences.allowedTransactionTypes.join(', ')}</b>\n` +
+            `• Alert types: <b>${preferences.allowedAlertTypes.join(', ')}</b>\n\n` +
+            `${paymentHint}` +
+            `Use /setmin and /setquality to customize signal quality.`;
 
         await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
     }
@@ -408,6 +715,9 @@ export class TelegramCommandHandler {
         const botSharePct = report.scannedWallets > 0
             ? (report.likelyBots / report.scannedWallets) * 100
             : 0;
+        const dataSpanHours = this.getDataSpanHours(report);
+        const quality = this.calculateInsightsQuality(report, botSharePct);
+        const marketRegime = this.classifyMarketRegime(report);
 
         const summaryTable = this.formatInsightsTable(
             ['Metric', 'Value'],
@@ -415,9 +725,22 @@ export class TelegramCommandHandler {
                 ['Tx scanned', report.scannedTransactions.toString()],
                 ['Wallets analyzed', report.scannedWallets.toString()],
                 ['Likely bots', `${report.likelyBots} (${botSharePct.toFixed(0)}%)`],
+                ['Real whales', report.realWhaleCount.toString()],
+                ['Profit wallets', report.highProfitWalletCount.toString()],
+                ['Profitable tokens', report.profitableTokenCount.toString()],
                 ['Net flow', formatUsd(report.netFlowUsd)],
                 ['Buy flow', formatUsd(report.buyFlowUsd)],
                 ['Sell flow', formatUsd(report.sellFlowUsd)],
+            ]
+        );
+
+        const qualityTable = this.formatInsightsTable(
+            ['Quality', 'Value'],
+            [
+                ['Confidence', `${quality.score}/100 (${quality.label})`],
+                ['Market regime', marketRegime],
+                ['Data span', dataSpanHours > 0 ? `${dataSpanHours.toFixed(1)}h` : 'n/a'],
+                ['Sample cap', report.sampledAtLimit ? `Hit (${report.scannedTransactions})` : 'Not hit'],
             ]
         );
 
@@ -456,32 +779,17 @@ export class TelegramCommandHandler {
             ? this.formatInsightsTable(['#', 'Token', 'RealizedPnL', 'Wallets'], tokenRows)
             : 'No token-level realized PnL yet.';
 
-        const notes: string[] = [];
-        notes.push(
-            report.netFlowUsd >= 0
-                ? '• Market flow shows net accumulation (buy pressure > sell pressure).'
-                : '• Market flow shows net distribution (sell pressure > buy pressure).'
-        );
-        notes.push(
-            botSharePct >= 40
-                ? `• Bot activity is high (${botSharePct.toFixed(0)}%), so focus on filtered rankings.`
-                : `• Bot activity is moderate (${botSharePct.toFixed(0)}%), rankings are relatively cleaner.`
-        );
-        if (report.topProfitTokens.length > 0) {
-            const topToken = report.topProfitTokens[0];
-            notes.push(
-                `• Strongest realized alpha token: ${escapeHtml(topToken.symbol || truncateAddress(topToken.mint, 4))}.`
-            );
-        }
+        const notes = this.buildInsightsReadout(report, botSharePct, quality.score, quality.label, marketRegime);
 
         const text =
             `🧠 <b>Smart Wallet Insights (${report.periodDays}d)</b>\n\n` +
             `<pre>${escapeHtml(summaryTable)}</pre>\n` +
+            `<pre>${escapeHtml(qualityTable)}</pre>\n` +
             `<pre>${escapeHtml(this.buildFlowVisualization(report))}</pre>\n\n` +
             `<b>Top Real Whales</b>\n<pre>${escapeHtml(whalesTable)}</pre>\n\n` +
             `<b>Top Profit Wallets</b>\n<pre>${escapeHtml(profitsTable)}</pre>\n\n` +
             `<b>Top Profit Tokens</b>\n<pre>${escapeHtml(tokensTable)}</pre>\n\n` +
-            `<b>Readout</b>\n${notes.join('\n')}\n• Educational only, not financial advice.`;
+            `<b>Actionable Readout</b>\n${notes.join('\n')}\n• Educational only, not financial advice.`;
 
         await this.bot.sendMessage(chatId, text, {
             parse_mode: 'HTML',
@@ -558,6 +866,398 @@ export class TelegramCommandHandler {
             `<i>Realized PnL is estimated from tracked SOL-paired swaps only.</i>`;
 
         await this.bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+    }
+
+    // ─── Smart Money Consensus ──────────────────────────────────────
+
+    private async sendSmartMoney(chatId: number, days: number): Promise<void> {
+        const report = await this.walletInsightsService.buildSmartMoneyConsensus({
+            days,
+            topN: 10,
+            maxTransactions: 7000,
+        });
+
+        if (report.tokens.length === 0) {
+            await this.bot.sendMessage(
+                chatId,
+                `🧬 No smart money consensus found in the last ${days} day(s).\n` +
+                `<i>Need at least 2 profitable non-bot wallets converging on the same token.</i>`,
+                { parse_mode: 'HTML' },
+            );
+            return;
+        }
+
+        const convictionEmoji = (c: SmartMoneyTokenEntry['conviction']): string => {
+            switch (c) {
+                case 'STRONG_BUY': return '🟢🟢';
+                case 'BUY': return '🟢';
+                case 'NEUTRAL': return '⚪';
+                case 'SELL': return '🔴';
+                case 'STRONG_SELL': return '🔴🔴';
+            }
+        };
+
+        const tokenLines = report.tokens.map((t, i) => {
+            const symbol = t.symbol ? escapeHtml(t.symbol) : truncateAddress(t.mint, 4);
+            const netDir = t.netFlowUsd >= 0 ? '+' : '';
+            const avgPnl = t.avgSmartWalletPnl >= 0 ? '+' : '';
+            return (
+                `${i + 1}. <b>${symbol}</b>  ${convictionEmoji(t.conviction)} ${t.conviction.replace('_', ' ')}\n` +
+                `   Smart wallets: <b>${t.smartWalletCount}</b>  ·  Net: <b>${netDir}${formatUsd(t.netFlowUsd)}</b>\n` +
+                `   Buy: ${formatUsd(t.totalBuyVolumeUsd)}  ·  Sell: ${formatUsd(t.totalSellVolumeUsd)}\n` +
+                `   Avg PnL/wallet: <b>${avgPnl}${formatUsd(t.avgSmartWalletPnl)}</b>`
+            );
+        });
+
+        const text =
+            `🧬 <b>Smart Money Consensus (${report.periodDays}d)</b>\n` +
+            `<i>What profitable wallets are converging on.</i>\n\n` +
+            `Smart wallets found: <b>${report.smartWalletsUsed}</b>\n` +
+            `Tokens analyzed: <b>${report.tokensAnalyzed}</b>\n\n` +
+            tokenLines.join('\n\n') +
+            `\n\n<i>Conviction: buy/sell flow ratio among smart wallets. Not financial advice.</i>`;
+
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+        });
+    }
+
+    // ─── Token Deep Dive ────────────────────────────────────────────
+
+    private async sendTokenReport(chatId: number, tokenQuery: string, days: number): Promise<void> {
+        const report = await this.walletInsightsService.buildTokenReport({
+            tokenQuery,
+            days,
+            topN: 5,
+            maxTransactions: 7000,
+        });
+
+        if (!report) {
+            await this.bot.sendMessage(
+                chatId,
+                `🔎 No tracked activity found for <b>${escapeHtml(tokenQuery)}</b> in the last ${days} day(s).\n` +
+                `<i>Try a different symbol or token address.</i>`,
+                { parse_mode: 'HTML' },
+            );
+            return;
+        }
+
+        const sym = report.symbol ? escapeHtml(report.symbol) : truncateAddress(report.mint, 6);
+        const bsRatio = report.buyToSellRatio === Infinity
+            ? '∞ (buy only)'
+            : report.buyToSellRatio.toFixed(2);
+
+        const netDir = report.netFlowUsd >= 0 ? '🟢' : '🔴';
+        const netSign = report.netFlowUsd >= 0 ? '+' : '';
+
+        const summaryTable = this.formatInsightsTable(
+            ['Metric', 'Value'],
+            [
+                ['Total volume', formatUsd(report.totalVolumeUsd)],
+                ['Buy volume', formatUsd(report.buyVolumeUsd)],
+                ['Sell volume', formatUsd(report.sellVolumeUsd)],
+                ['Net flow', `${netSign}${formatUsd(report.netFlowUsd)}`],
+                ['Buy/Sell ratio', bsRatio],
+                ['Transactions', report.totalTransactions.toString()],
+                ['Unique wallets', report.uniqueWallets.toString()],
+                ['Whale wallets', report.whaleWalletCount.toString()],
+                ['Avg tx size', formatUsd(report.avgTxSizeUsd)],
+                ['Largest tx', formatUsd(report.largestTxUsd)],
+            ]
+        );
+
+        const walletLines = report.topWallets.map((w, i) => {
+            const addr = truncateAddress(w.walletAddress, 4);
+            const badges = [
+                w.isWhale ? '🐋' : '',
+                w.isProfitable ? '💰' : '',
+            ].filter(Boolean).join('');
+            const wNet = w.netFlowUsd >= 0 ? '+' : '';
+            return `${i + 1}. <code>${escapeHtml(addr)}</code> ${badges}\n` +
+                `   Buy: ${formatUsd(w.buyVolumeUsd)}  Sell: ${formatUsd(w.sellVolumeUsd)}  Net: <b>${wNet}${formatUsd(w.netFlowUsd)}</b>  (${w.txCount} txs)`;
+        });
+
+        const walletsSection = walletLines.length > 0
+            ? walletLines.join('\n')
+            : 'No wallet data available.';
+
+        const text =
+            `🔎 <b>Token: ${sym}</b>\n` +
+            `<code>${escapeHtml(report.mint)}</code>\n` +
+            `<i>${report.periodDays}-day deep dive</i>\n\n` +
+            `${netDir} Net flow: <b>${netSign}${formatUsd(report.netFlowUsd)}</b>\n\n` +
+            `<pre>${escapeHtml(summaryTable)}</pre>\n\n` +
+            `<b>Top Wallets</b> (🐋 whale  💰 profitable)\n` +
+            walletsSection +
+            `\n\n<i>Based on tracked SOL-paired swaps only. Not financial advice.</i>`;
+
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+        });
+    }
+
+    // ─── Whale Moves ────────────────────────────────────────────────
+
+    private async sendWhaleMoves(chatId: number, hours: number): Promise<void> {
+        const report = await this.walletInsightsService.buildWhaleMoves({
+            hours,
+            limit: 15,
+            maxTransactions: 5000,
+        });
+
+        if (report.moves.length === 0) {
+            await this.bot.sendMessage(
+                chatId,
+                `🐋 No whale moves detected in the last ${hours} hour(s).\n` +
+                `<i>Try widening the window: /moves 12 or /moves 24</i>`,
+                { parse_mode: 'HTML' },
+            );
+            return;
+        }
+
+        const netDir = report.netFlowUsd >= 0 ? '🟢' : '🔴';
+        const netSign = report.netFlowUsd >= 0 ? '+' : '';
+
+        const moveLines = report.moves.map((m) => {
+            const emoji = m.type === 'BUY' ? '🟢' : m.type === 'SELL' ? '🔴' : '🔄';
+            const token = m.tokenSymbol ? escapeHtml(m.tokenSymbol) : (m.tokenMint ? truncateAddress(m.tokenMint, 4) : '?');
+            const wallet = truncateAddress(m.walletAddress, 4);
+            const ago = timeAgo(m.timestamp);
+            return (
+                `${emoji} <b>${m.type}</b>  ${formatUsd(m.amountUsd)} (${formatSol(m.amountSol)})  ${token}\n` +
+                `   👛 <code>${escapeHtml(wallet)}</code>  ·  ${ago}  ·  <a href="${getSolscanTxUrl(m.signature)}">tx</a>`
+            );
+        });
+
+        const text =
+            `🐋 <b>Whale Moves (${report.periodHours}h)</b>\n` +
+            `<i>Real-time large wallet activity.</i>\n\n` +
+            `Whales active: <b>${report.uniqueWhales}</b>  ·  ` +
+            `Total moves: <b>${report.totalMoves}</b>\n` +
+            `${netDir} Net flow: <b>${netSign}${formatUsd(report.netFlowUsd)}</b>\n\n` +
+            moveLines.join('\n\n') +
+            (report.totalMoves > report.moves.length
+                ? `\n\n<i>Showing ${report.moves.length} of ${report.totalMoves} moves.</i>`
+                : '');
+
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+        });
+    }
+
+    // ─── Alpha Scanner ──────────────────────────────────────────────
+
+    private async sendAlphaTokens(chatId: number, days: number): Promise<void> {
+        const report = await this.walletInsightsService.buildAlphaTokens({
+            days,
+            topN: 8,
+            maxTransactions: 7000,
+        });
+
+        if (report.alphaTokens.length === 0) {
+            await this.bot.sendMessage(
+                chatId,
+                `🔬 No alpha signals detected in the last ${days} day(s).\n` +
+                `<i>Need smart money accumulating tokens with low wallet counts.</i>`,
+                { parse_mode: 'HTML' },
+            );
+            return;
+        }
+
+        const tokenLines = report.alphaTokens.map((t, i) => {
+            const symbol = t.symbol ? escapeHtml(t.symbol) : truncateAddress(t.mint, 4);
+            const concentration = (t.walletConcentration * 100).toFixed(0);
+            const momentum = t.recentBuyMomentum >= 1.5 ? '🔥' : t.recentBuyMomentum >= 1.0 ? '📈' : '➡️';
+
+            let scoreEmoji = '⬜';
+            if (t.alphaScore >= 70) {
+                scoreEmoji = '🟢';
+            } else if (t.alphaScore >= 50) {
+                scoreEmoji = '🟡';
+            } else if (t.alphaScore >= 30) {
+                scoreEmoji = '🟠';
+            }
+
+            return (
+                `${i + 1}. ${scoreEmoji} <b>${symbol}</b>  Alpha: <b>${t.alphaScore}/100</b>\n` +
+                `   Smart wallets: <b>${t.smartMoneyWallets}</b>/${t.totalWallets} total (${concentration}% concentration)\n` +
+                `   Smart $ in: <b>${formatUsd(t.smartMoneyBuyVolume)}</b>  ·  Avg entry: ${formatUsd(t.avgEntryUsd)}\n` +
+                `   ${momentum} Momentum: <b>${t.recentBuyMomentum.toFixed(1)}x</b>  ·  First seen: ${timeAgo(t.firstSeenAt)}`
+            );
+        });
+
+        const text =
+            `🔬 <b>Alpha Scanner (${report.periodDays}d)</b>\n` +
+            `<i>Tokens with early smart money positioning.</i>\n\n` +
+            `Tokens scanned: <b>${report.tokensScanned}</b>\n` +
+            `Alpha signals: <b>${report.alphaTokens.length}</b>\n\n` +
+            tokenLines.join('\n\n') +
+            `\n\n<b>Legend</b>\n` +
+            `🟢 High alpha (70+)  🟡 Medium (50+)  🟠 Low (30+)\n` +
+            `🔥 Accelerating buys  📈 Steady  ➡️ Flat\n` +
+            `<i>Alpha = smart money concentration + buy momentum + exclusivity. Not financial advice.</i>`;
+
+        await this.bot.sendMessage(chatId, text, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+        });
+    }
+
+    private getDataSpanHours(report: WalletInsightsReport): number {
+        if (!report.oldestTransactionAt || !report.newestTransactionAt) {
+            return 0;
+        }
+
+        const spanMs = report.newestTransactionAt.getTime() - report.oldestTransactionAt.getTime();
+        if (spanMs <= 0) {
+            return 0;
+        }
+
+        return spanMs / (1000 * 60 * 60);
+    }
+
+    private calculateInsightsQuality(
+        report: WalletInsightsReport,
+        botSharePct: number
+    ): { score: number; label: 'LOW' | 'MEDIUM' | 'HIGH' } {
+        let sampleDepthScore = 8;
+        if (report.scannedTransactions >= 4000) {
+            sampleDepthScore = 35;
+        } else if (report.scannedTransactions >= 2000) {
+            sampleDepthScore = 28;
+        } else if (report.scannedTransactions >= 800) {
+            sampleDepthScore = 20;
+        } else if (report.scannedTransactions >= 300) {
+            sampleDepthScore = 12;
+        }
+
+        let walletBreadthScore = 4;
+        if (report.scannedWallets >= 300) {
+            walletBreadthScore = 20;
+        } else if (report.scannedWallets >= 150) {
+            walletBreadthScore = 14;
+        } else if (report.scannedWallets >= 60) {
+            walletBreadthScore = 10;
+        } else if (report.scannedWallets >= 20) {
+            walletBreadthScore = 6;
+        }
+
+        const signalDepthScore = Math.min(
+            30,
+            (Math.min(report.realWhaleCount, 10) * 1.8)
+            + (Math.min(report.highProfitWalletCount, 10) * 1.4)
+            + (Math.min(report.profitableTokenCount, 12) * 0.9)
+        );
+
+        const dataSpanHours = this.getDataSpanHours(report);
+        const expectedHours = Math.max(12, report.periodDays * 24 * 0.5);
+        const dataSpanScore = Math.min(10, (dataSpanHours / expectedHours) * 10);
+
+        const botPenalty = botSharePct >= 70
+            ? 22
+            : botSharePct >= 55
+                ? 16
+                : botSharePct >= 40
+                    ? 10
+                    : botSharePct >= 25
+                        ? 4
+                        : 0;
+
+        const capPenalty = report.sampledAtLimit ? 6 : 0;
+
+        const score = this.clampNumber(
+            Math.round(sampleDepthScore + walletBreadthScore + signalDepthScore + dataSpanScore - botPenalty - capPenalty),
+            0,
+            100
+        );
+
+        if (score >= 75) {
+            return { score, label: 'HIGH' };
+        }
+        if (score >= 50) {
+            return { score, label: 'MEDIUM' };
+        }
+        return { score, label: 'LOW' };
+    }
+
+    private classifyMarketRegime(report: WalletInsightsReport): string {
+        const totalDirectionalFlow = report.buyFlowUsd + report.sellFlowUsd;
+        if (totalDirectionalFlow <= 0) {
+            return 'Insufficient directional flow';
+        }
+
+        const imbalance = report.netFlowUsd / totalDirectionalFlow;
+        if (imbalance >= 0.2) {
+            return 'Strong accumulation';
+        }
+        if (imbalance >= 0.05) {
+            return 'Mild accumulation';
+        }
+        if (imbalance <= -0.2) {
+            return 'Strong distribution';
+        }
+        if (imbalance <= -0.05) {
+            return 'Mild distribution';
+        }
+        return 'Balanced flow';
+    }
+
+    private buildInsightsReadout(
+        report: WalletInsightsReport,
+        botSharePct: number,
+        qualityScore: number,
+        qualityLabel: 'LOW' | 'MEDIUM' | 'HIGH',
+        marketRegime: string
+    ): string[] {
+        const notes: string[] = [];
+
+        if (qualityLabel === 'HIGH') {
+            notes.push(`• Confidence is high (${qualityScore}/100): rankings are statistically stronger this cycle.`);
+        } else if (qualityLabel === 'MEDIUM') {
+            notes.push(`• Confidence is medium (${qualityScore}/100): use this readout with one more confirmation window.`);
+        } else {
+            notes.push(`• Confidence is low (${qualityScore}/100): widen horizon with /insights 14 or /insights 30 before biasing.`);
+        }
+
+        notes.push(
+            report.netFlowUsd >= 0
+                ? '• Net flow favors accumulation; prioritize wallets showing both size and repeat activity.'
+                : '• Net flow favors distribution; prioritize risk control and watch for continued exit flow.'
+        );
+
+        if (report.realWhaleCount > 0 && report.highProfitWalletCount > 0) {
+            notes.push('• Signal confluence: both real whales and high-profit wallets are present in the same window.');
+        } else if (report.realWhaleCount === 0) {
+            notes.push('• No wallets met strict real-whale criteria yet; treat momentum signals as less mature.');
+        } else if (report.highProfitWalletCount === 0) {
+            notes.push('• Whale activity exists but realized-profit confirmation is weak in this period.');
+        }
+
+        if (botSharePct >= 40) {
+            notes.push(`• Automation is elevated (${botSharePct.toFixed(0)}% bots); ignore isolated spikes and wait for repeat behavior.`);
+        }
+
+        if (report.topProfitTokens.length > 0) {
+            const topToken = report.topProfitTokens[0];
+            notes.push(
+                `• Token focus: ${escapeHtml(topToken.symbol || truncateAddress(topToken.mint, 4))} leads realized alpha this window.`
+            );
+        }
+
+        if (report.sampledAtLimit) {
+            notes.push('• Activity hit the scan cap, so this report is a high-activity snapshot rather than full coverage.');
+        }
+
+        notes.push(`• Current regime: <b>${marketRegime}</b>.`);
+
+        return notes;
+    }
+
+    private clampNumber(value: number, min: number, max: number): number {
+        return Math.min(max, Math.max(min, value));
     }
 
     private buildFlowVisualization(report: WalletInsightsReport): string {
@@ -683,15 +1383,14 @@ export class TelegramCommandHandler {
 
     private async handleSubscribeCallback(chatId: number): Promise<void> {
         const chatIdStr = String(chatId);
-        const isSubscribed = await this.subscriptionRepository.isSubscribed(chatIdStr);
+        const subscription = await this.subscriptionRepository.subscribe(chatIdStr, {
+            trialDays: this.premiumConfig.trialDays,
+        });
 
-        if (isSubscribed) {
-            await this.bot.sendMessage(chatId, '🔔 You\'re already subscribed.');
-        } else {
-            await this.subscriptionRepository.subscribe(chatIdStr);
-            this.onSubscriptionChange?.();
-            await this.bot.sendMessage(chatId, '🔔 Subscribed! You\'ll now receive whale alerts in real-time.');
-        }
+        this.onSubscriptionChange?.();
+        await this.bot.sendMessage(chatId, `🔔 Subscription active.\n${this.formatPlanStatusLine(subscription)}`, {
+            parse_mode: 'HTML',
+        });
     }
 
     private async handleUnsubscribeCallback(chatId: number): Promise<void> {

@@ -27,6 +27,7 @@ export class MongoTransactionRepository implements ITransactionRepository {
             timestamp: doc.timestamp,
             slot: doc.slot,
             alertType: doc.alertType,
+            alertMetadata: doc.alertMetadata,
             tweeted: doc.tweeted,
             tweetId: doc.tweetId,
             telegramSent: doc.telegramSent,
@@ -61,6 +62,7 @@ export class MongoTransactionRepository implements ITransactionRepository {
             timestamp: transaction.timestamp,
             slot: transaction.slot,
             alertType: transaction.alertType,
+            alertMetadata: transaction.alertMetadata,
             tweeted: transaction.tweeted ?? false,
             tweetId: transaction.tweetId,
             telegramSent: transaction.telegramSent ?? false,
@@ -73,16 +75,6 @@ export class MongoTransactionRepository implements ITransactionRepository {
         await doc.save();
         logger.debug(`Saved transaction ${transaction.signature}`);
         return this.toEntity(doc);
-    }
-
-    async getUntweeted(limit: number = 10): Promise<TransactionEntity[]> {
-        const docs = await TransactionModel.find({
-            tweeted: false,
-            isWhaleTransaction: true,
-        })
-            .sort({ timestamp: -1 })
-            .limit(limit);
-        return docs.map(doc => this.toEntity(doc));
     }
 
     async getByWallet(
@@ -145,18 +137,6 @@ export class MongoTransactionRepository implements ITransactionRepository {
         const doc = await TransactionModel.findOneAndUpdate(
             { signature },
             { tweeted: true, tweetId },
-            { new: true }
-        );
-        return doc ? this.toEntity(doc) : null;
-    }
-
-    async markAsTelegramed(
-        signature: string,
-        messageId: string
-    ): Promise<TransactionEntity | null> {
-        const doc = await TransactionModel.findOneAndUpdate(
-            { signature },
-            { telegramSent: true, telegramMessageId: messageId },
             { new: true }
         );
         return doc ? this.toEntity(doc) : null;

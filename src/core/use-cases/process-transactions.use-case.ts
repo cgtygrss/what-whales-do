@@ -10,7 +10,13 @@ import {
     IUseCase,
     ProcessedTransactionsResult,
 } from '../interfaces';
-import { ParsedTransactionDTO, AppConfig, AlertType, WhaleEntity } from '../../shared/types';
+import {
+    ParsedTransactionDTO,
+    AppConfig,
+    AlertType,
+    WhaleEntity,
+    AlertQualityMetadata,
+} from '../../shared/types';
 import { Transaction } from '../entities/transaction.entity';
 import {
     TransactionProcessedEvent,
@@ -40,6 +46,7 @@ export class ProcessTransactionsUseCase
             AppConfig,
             | 'alertThresholdUsd'
             | 'whaleThresholdUsd'
+            | 'minAlertQualityScore'
             | 'dbSaveThresholdUsd'
         >,
         private readonly whaleRepository?: IWhaleRepository
@@ -164,6 +171,10 @@ export class ProcessTransactionsUseCase
             alertType = 'HIGH_VALUE';
         }
 
+        const alertMetadata = alertType
+            ? await this.buildAlertMetadata(tx, alertType)
+            : undefined;
+
         // Create transaction entity
         const transactionEntity = new Transaction({
             signature: tx.signature,
@@ -180,6 +191,7 @@ export class ProcessTransactionsUseCase
             fromToken: tx.fromToken,
             toToken: tx.toToken,
             alertType,
+            alertMetadata,
             tweeted: false,
             telegramSent: false,
             isWhaleTransaction,
@@ -208,8 +220,14 @@ export class ProcessTransactionsUseCase
             })
         );
 
+        const shouldTriggerAlert =
+            !!alertType
+            && !!alertMetadata
+            && alertMetadata.confidenceScore >= this.config.minAlertQualityScore;
+
         // Publish alert event if applicable
-        if (alertType) {
+        if (shouldTriggerAlert && alertType) {
+            tx.alertMetadata = alertMetadata;
             this.eventBus.publish(
                 new AlertTriggeredEvent({
                     transaction: tx,
@@ -218,14 +236,77 @@ export class ProcessTransactionsUseCase
             );
 
             logger.info(
-                `${alertType === 'WHALE' ? '🐋 Whale' : '💰 Large'} transaction: ${tx.type} ${tx.amountSol.toFixed(2)} SOL ($${tx.amountUsd.toFixed(2)}) by ${tx.walletAddress.slice(0, 8)}...`
+                `${alertType === 'WHALE' ? '🐋 Whale' : '💰 Large'} transaction: ${tx.type} ${tx.amountSol.toFixed(2)} SOL ($${tx.amountUsd.toFixed(2)}) by ${tx.walletAddress.slice(0, 8)}... [quality=${alertMetadata.confidenceScore}]`
+            );
+        } else if (alertType && alertMetadata) {
+            logger.debug(
+                `⏭️ Alert skipped due to low quality (${alertMetadata.confidenceScore} < ${this.config.minAlertQualityScore}) for ${tx.signature}`
             );
         }
 
         return {
             processed: true,
-            isAlert: !!alertType,
+            isAlert: shouldTriggerAlert,
             newWhaleAddress,
+        };
+    }
+
+    private async buildAlertMetadata(
+        tx: ParsedTransactionDTO,
+        alertType: AlertType
+    ): Promise<AlertQualityMetadata> {
+        const reasons: string[] = [];
+
+        const threshold = alertType === 'WHALE'
+            ? this.config.whaleThresholdUsd
+            : this.config.alertThresholdUsd;
+
+        const sizeMultiple = threshold > 0 ? tx.amountUsd / threshold : 1;
+        const sizeScore = Math.min(40, sizeMultiple * 20);
+
+        if (sizeMultiple >= 1) {
+            reasons.push(`Size ${sizeMultiple.toFixed(1)}x over ${alertType === 'WHALE' ? 'whale' : 'alert'} threshold`);
+        }
+
+        const recentWalletTransactions = await this.transactionRepository.getByWallet(tx.walletAddress, 20);
+        const since24h = Date.now() - 24 * 60 * 60 * 1000;
+        const recent24h = recentWalletTransactions.filter(
+            (walletTx) => walletTx.timestamp.getTime() >= since24h
+        );
+        const wallet24hTxCount = recent24h.length;
+        const wallet24hVolumeUsd = recent24h.reduce((sum, walletTx) => sum + walletTx.amountUsd, 0);
+
+        const activityScore = Math.min(20, wallet24hTxCount * 4);
+        if (wallet24hTxCount > 0) {
+            reasons.push(`Wallet has ${wallet24hTxCount} large tx in last 24h`);
+        }
+
+        let whaleReputationScore = 0;
+        let walletWhaleScore: number | undefined;
+
+        if (this.whaleRepository) {
+            const whale = await this.whaleRepository.findByAddress(tx.walletAddress);
+            if (whale) {
+                walletWhaleScore = whale.score;
+                whaleReputationScore = Math.min(30, (whale.score / 100) * 30);
+                reasons.push(`Known whale wallet (score ${whale.score})`);
+            }
+        }
+
+        const tierScore = alertType === 'WHALE' ? 20 : 10;
+        let confidenceScore = Math.round(tierScore + sizeScore + activityScore + whaleReputationScore);
+        confidenceScore = Math.max(0, Math.min(100, confidenceScore));
+
+        if (reasons.length === 0) {
+            reasons.push('Large notional transaction detected');
+        }
+
+        return {
+            confidenceScore,
+            reasons,
+            wallet24hTxCount,
+            wallet24hVolumeUsd,
+            walletWhaleScore,
         };
     }
 

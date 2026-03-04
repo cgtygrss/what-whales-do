@@ -110,6 +110,3 @@ export class EventBus implements IEventBus {
         return this.handlers.get(eventType)?.size ?? 0;
     }
 }
-
-// Export singleton instance
-export const eventBus = EventBus.getInstance();

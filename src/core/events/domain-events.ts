@@ -10,7 +10,7 @@ import { ParsedTransactionDTO, WhaleEntity, AlertType } from '../../shared/types
 // Base Event Class
 // ============================================
 
-export abstract class DomainEvent implements IDomainEvent {
+abstract class DomainEvent implements IDomainEvent {
     public readonly occurredAt: Date;
     public abstract readonly eventType: string;
     public abstract readonly payload: unknown;
@@ -40,14 +40,6 @@ export class TransactionProcessedEvent extends DomainEvent {
         isWhale: boolean;
         alertType?: AlertType;
     }) {
-        super();
-    }
-}
-
-export class HighValueTransactionEvent extends DomainEvent {
-    public readonly eventType = 'transaction.high_value';
-    
-    constructor(public readonly payload: { transaction: ParsedTransactionDTO }) {
         super();
     }
 }
@@ -113,18 +105,6 @@ export class TweetPostedEvent extends DomainEvent {
     }
 }
 
-export class TelegramAlertSentEvent extends DomainEvent {
-    public readonly eventType = 'alert.telegram_sent';
-    
-    constructor(public readonly payload: {
-        messageId: string;
-        transactionSignature: string;
-        chatId: string;
-    }) {
-        super();
-    }
-}
-
 // ============================================
 // Bot Lifecycle Events
 // ============================================
@@ -157,29 +137,6 @@ export class MonitoringStartedEvent extends DomainEvent {
     public readonly eventType = 'monitoring.started';
     
     constructor(public readonly payload: { programId: string }) {
-        super();
-    }
-}
-
-export class MonitoringStoppedEvent extends DomainEvent {
-    public readonly eventType = 'monitoring.stopped';
-    
-    constructor(public readonly payload: Record<string, never>) {
-        super();
-    }
-}
-
-// ============================================
-// Error Events
-// ============================================
-
-export class ErrorOccurredEvent extends DomainEvent {
-    public readonly eventType = 'error.occurred';
-    
-    constructor(public readonly payload: {
-        error: Error;
-        context: string;
-    }) {
         super();
     }
 }

@@ -66,7 +66,10 @@ export class Container {
         // Register repositories
         this.register('transactionRepository', new MongoTransactionRepository());
         this.register('whaleRepository', new MongoWhaleRepository());
-        this.register('subscriptionRepository', new MongoSubscriptionRepository());
+        this.register(
+            'subscriptionRepository',
+            new MongoSubscriptionRepository(config.premium.trialDays)
+        );
 
         // Register blockchain service
         this.register(

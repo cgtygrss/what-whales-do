@@ -80,23 +80,3 @@ export async function disconnectDatabase(): Promise<void> {
     }
 }
 
-/**
- * Check if database is connected
- */
-export function isDatabaseConnected(): boolean {
-    return isConnected && mongoose.connection.readyState === 1;
-}
-
-/**
- * Get the mongoose connection
- */
-export function getConnection(): mongoose.Connection {
-    return mongoose.connection;
-}
-
-export default {
-    connect: connectDatabase,
-    disconnect: disconnectDatabase,
-    isConnected: isDatabaseConnected,
-    getConnection,
-};

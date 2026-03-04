@@ -96,7 +96,8 @@ async function bootstrap(): Promise<void> {
                     subscriptionRepository,
                     container.resolve<ITweetGenerator>('tweetGenerator'),
                     twitterService,
-                    config.telegram
+                    config.telegram,
+                    config.premium
                 );
 
                 // Wire up subscription change callback so ApplicationService
@@ -166,20 +167,6 @@ function setupShutdownHandlers(): void {
         // Don't exit — unhandled rejections are often non-fatal.
         // The specific operation that failed will log its own error.
     });
-}
-
-/**
- * Get current application stats
- */
-export function getStats() {
-    return application?.getStats() ?? null;
-}
-
-/**
- * Check if application is running
- */
-export function isRunning(): boolean {
-    return application?.isActive() ?? false;
 }
 
 // Main entry point
