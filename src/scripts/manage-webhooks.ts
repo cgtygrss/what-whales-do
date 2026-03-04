@@ -5,6 +5,7 @@
  * Usage:
  *   npx ts-node src/scripts/manage-webhooks.ts list
  *   npx ts-node src/scripts/manage-webhooks.ts create
+ *   npx ts-node src/scripts/manage-webhooks.ts ensure
  *   npx ts-node src/scripts/manage-webhooks.ts delete <webhookId>
  *   npx ts-node src/scripts/manage-webhooks.ts delete-all
  */
@@ -20,6 +21,7 @@ async function main() {
         console.log('Usage:');
         console.log('  npx ts-node src/scripts/manage-webhooks.ts list');
         console.log('  npx ts-node src/scripts/manage-webhooks.ts create');
+        console.log('  npx ts-node src/scripts/manage-webhooks.ts ensure');
         console.log('  npx ts-node src/scripts/manage-webhooks.ts delete <webhookId>');
         console.log('  npx ts-node src/scripts/manage-webhooks.ts delete-all');
         process.exit(1);
@@ -46,25 +48,44 @@ async function main() {
             case 'list': {
                 console.log('📋 Fetching webhooks...\n');
                 const webhooks = await manager.getAllWebhooks();
+                const detailedWebhooks = await Promise.all(
+                    webhooks.map(async (wh) => {
+                        try {
+                            return await manager.getWebhook(wh.webhookId);
+                        } catch {
+                            return wh;
+                        }
+                    })
+                );
+                const unfiltered = detailedWebhooks.filter(wh => (wh.accountAddresses?.length ?? 0) === 0);
                 
-                if (webhooks.length === 0) {
+                if (detailedWebhooks.length === 0) {
                     console.log('No webhooks registered.');
                 } else {
-                    console.log(`Found ${webhooks.length} webhook(s):\n`);
-                    for (const wh of webhooks) {
+                    console.log(`Found ${detailedWebhooks.length} webhook(s):\n`);
+                    for (const wh of detailedWebhooks) {
+                        const hasAddressFilter = (wh.accountAddresses?.length ?? 0) > 0;
                         console.log(`  ID: ${wh.webhookId}`);
                         console.log(`  URL: ${wh.webhookUrl}`);
                         console.log(`  Type: ${wh.webhookType}`);
                         console.log(`  Transaction Types: ${wh.transactionTypes.join(', ')}`);
                         console.log(`  Addresses: ${wh.accountAddresses.length} monitored`);
+                        if (!hasAddressFilter) {
+                            console.log('  ⚠️  Unfiltered addresses: this can consume much higher Helius credits.');
+                        }
                         console.log('  ---');
+                    }
+
+                    if (unfiltered.length > 0) {
+                        console.log(`\n⚠️  ${unfiltered.length} webhook(s) are unfiltered by address.`);
+                        console.log('    For lower credits, re-create using "ensure" so only configured addresses are monitored.');
                     }
                 }
                 break;
             }
 
             case 'create': {
-                console.log('🔧 Creating filtered webhook...\n');
+                console.log('🔧 Ensuring filtered webhook...\n');
                 console.log(`  URL: ${config.webhook.publicUrl}${config.webhook.path}`);
                 console.log(`  Tx Types: ${config.webhook.transactionTypes.join(', ')}`);
                 console.log(
@@ -74,9 +95,17 @@ async function main() {
                     }`
                 );
                 
-                const registration = await manager.registerJupiterWebhook();
+                const registration = await manager.ensureWebhookRegistered();
                 
-                console.log('\n✅ Webhook created successfully!');
+                console.log('\n✅ Webhook ensured successfully!');
+                console.log(`  ID: ${registration.webhookId}`);
+                break;
+            }
+
+            case 'ensure': {
+                console.log('🔧 Ensuring filtered webhook...\n');
+                const registration = await manager.ensureWebhookRegistered();
+                console.log('\n✅ Webhook ensured successfully!');
                 console.log(`  ID: ${registration.webhookId}`);
                 break;
             }

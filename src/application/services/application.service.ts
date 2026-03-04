@@ -26,6 +26,8 @@ import {
 } from '../../core/events';
 import { BotStatsDTO, ParsedTransactionDTO, AppConfig } from '../../shared/types';
 import { WebhookServer, WebhookManager, WebhookProcessor, HeliusWebhookPayload } from '../../infrastructure/webhook';
+import { HumanTransactionFilterService } from './human-transaction-filter.service';
+import { RedisHumanTransactionFilterStore } from '../../infrastructure/cache';
 import logger from '../../shared/utils/logger';
 
 export class ApplicationService {
@@ -34,6 +36,8 @@ export class ApplicationService {
     private webhookServer: WebhookServer | null = null;
     private webhookManager: WebhookManager | null = null;
     private webhookProcessor: WebhookProcessor | null = null;
+    private humanTransactionFilter: HumanTransactionFilterService;
+    private redisHumanFilterStore: RedisHumanTransactionFilterStore | null = null;
     private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
     // Buffer incoming webhooks while the app is still initializing
@@ -62,6 +66,14 @@ export class ApplicationService {
         private readonly config: AppConfig,
         private readonly subscriptionRepository: ISubscriptionRepository
     ) {
+        if (this.config.redis.enabled) {
+            this.redisHumanFilterStore = new RedisHumanTransactionFilterStore(this.config.redis);
+        }
+
+        this.humanTransactionFilter = new HumanTransactionFilterService(
+            this.config.antiBot,
+            this.redisHumanFilterStore || undefined
+        );
         this.setupEventHandlers();
     }
 
@@ -188,6 +200,13 @@ export class ApplicationService {
                 }
             }
 
+            if (this.redisHumanFilterStore) {
+                const redisConnected = await this.redisHumanFilterStore.connect();
+                if (!redisConnected) {
+                    logger.warn('Redis anti-bot store unavailable — using in-memory fallback');
+                }
+            }
+
             this.isRunning = true;
             this.stats.startedAt = new Date();
             this.eventBus.publish(new BotStartedEvent({ startedAt: this.stats.startedAt }));
@@ -237,6 +256,10 @@ export class ApplicationService {
 
         // Stop keep-alive pinger
         this.stopKeepAlive();
+
+        if (this.redisHumanFilterStore) {
+            await this.redisHumanFilterStore.disconnect();
+        }
 
         await this.telegramService.stop();
 
@@ -365,18 +388,24 @@ export class ApplicationService {
                 return;
             }
 
+            const humanTransactions = await this.filterHumanTransactions(transactions);
+            if (humanTransactions.length === 0) {
+                logger.debug('🤖 All transactions in this batch were classified as likely bot activity');
+                return;
+            }
+
             const hasSubscribers = await this.hasActiveSubscribers();
 
             if (!hasSubscribers) {
-                logger.debug(`📥 Received ${transactions.length} tx(s) — no subscribers, saving to DB only`);
+                logger.debug(`📥 Received ${humanTransactions.length} human-like tx(s) — no subscribers, saving to DB only`);
             } else {
-                logger.info(`📊 Processing ${transactions.length} transaction(s) from webhook (${this.subscriberCount} subscriber(s))`);
+                logger.info(`📊 Processing ${humanTransactions.length} human-like transaction(s) from webhook (${this.subscriberCount} subscriber(s))`);
             }
 
-            this.eventBus.publish(new TransactionReceivedEvent({ transactions }));
+            this.eventBus.publish(new TransactionReceivedEvent({ transactions: humanTransactions }));
 
             const result = await this.processTransactionsUseCase.execute({
-                transactions,
+                transactions: humanTransactions,
                 hasSubscribers,
             });
 
@@ -386,6 +415,37 @@ export class ApplicationService {
             this.stats.errors++;
             logger.error('Error processing webhook payloads:', error);
         }
+    }
+
+    private async filterHumanTransactions(transactions: ParsedTransactionDTO[]): Promise<ParsedTransactionDTO[]> {
+        if (!this.config.antiBot.enabled) {
+            return transactions;
+        }
+
+        const humanTransactions: ParsedTransactionDTO[] = [];
+        let droppedAsBot = 0;
+        let droppedBotScoreTotal = 0;
+
+        for (const transaction of transactions) {
+            const decision = await this.humanTransactionFilter.evaluateTransaction(transaction);
+
+            if (decision.isHuman) {
+                humanTransactions.push(transaction);
+                continue;
+            }
+
+            droppedAsBot++;
+            droppedBotScoreTotal += decision.botScore;
+        }
+
+        if (droppedAsBot > 0) {
+            const avgBotScore = droppedBotScoreTotal / droppedAsBot;
+            logger.info(
+                `🤖 Anti-bot filter dropped ${droppedAsBot}/${transactions.length} tx(s) as likely automated (avg score ${avgBotScore.toFixed(1)})`
+            );
+        }
+
+        return humanTransactions;
     }
 
     // ─── Alert Handling ──────────────────────────────────────────────
@@ -424,6 +484,15 @@ export class ApplicationService {
                 : 'default (Jupiter program)'
             }`
         );
+        logger.info(`  - Anti-bot filtering: ${this.config.antiBot.enabled}`);
+        logger.info(`  - Anti-bot score threshold: ${this.config.antiBot.scoreThreshold}`);
+        logger.info(`  - Anti-bot minimum samples: ${this.config.antiBot.minSamples}`);
+        logger.info(`  - Anti-bot rolling window: ${this.config.antiBot.windowMinutes} minutes`);
+        logger.info(`  - Redis state store: ${this.config.redis.enabled}`);
+        if (this.config.redis.enabled) {
+            logger.info(`  - Redis URL configured: ${Boolean(this.config.redis.url)}`);
+            logger.info(`  - Redis key prefix: ${this.config.redis.keyPrefix}`);
+        }
         logger.info(`  - Webhook URL: ${this.config.webhook.publicUrl}${this.config.webhook.path}`);
         logger.info(`  - Twitter enabled: ${this.config.twitter.enabled}`);
         logger.info(`  - Telegram enabled: ${this.config.telegram.enabled}`);

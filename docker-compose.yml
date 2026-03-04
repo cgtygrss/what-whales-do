@@ -11,12 +11,15 @@ services:
       - .env
     environment:
       - NODE_ENV=production
+      - REDIS_ENABLED=${REDIS_ENABLED:-true}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
     ports:
       - "${WEBHOOK_PORT:-3000}:3000"
     volumes:
       - ./logs:/app/logs
     depends_on:
       - mongodb
+      - redis
     networks:
       - whale-network
 
@@ -33,9 +36,20 @@ services:
     networks:
       - whale-network
 
+  redis:
+    image: redis:7-alpine
+    container_name: whale-tracker-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - whale-network
+
 networks:
   whale-network:
     driver: bridge
 
 volumes:
   mongodb_data:
+  redis_data:

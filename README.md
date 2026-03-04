@@ -96,12 +96,34 @@ npm start
 | `WEBHOOK_MIN_PROCESS_USD` | Minimum USD amount parsed by processor | 5000 |
 | `WEBHOOK_TRANSACTION_TYPES` | Comma-separated Helius tx types | SWAP |
 | `WEBHOOK_ACCOUNT_ADDRESSES` | Comma-separated monitored addresses (overrides default Jupiter program) | - |
+| `ANTI_BOT_ENABLED` | Enable likely-bot suppression in processing | true |
+| `ANTI_BOT_SCORE_THRESHOLD` | Bot score cutoff (higher = stricter) | 68 |
+| `ANTI_BOT_MIN_SAMPLES` | Min wallet tx samples before bot blocking | 8 |
+| `ANTI_BOT_WINDOW_MINUTES` | Rolling behavior window for bot scoring | 180 |
+| `ANTI_BOT_MAX_SAMPLES` | Max samples stored per wallet in memory | 120 |
+| `ANTI_BOT_SMALL_TRADE_USD` | USD threshold for small-trade bot signal | 10000 |
+| `REDIS_ENABLED` | Enable Redis shared state for anti-bot filtering | false |
+| `REDIS_URL` | Redis connection URL (`redis://host:6379`) | - |
+| `REDIS_KEY_PREFIX` | Redis key namespace prefix | wwd |
+| `REDIS_CONNECT_TIMEOUT_MS` | Redis connect timeout in ms | 5000 |
+| `REDIS_ANTI_BOT_STATE_TTL_SECONDS` | TTL for anti-bot wallet behavior state | 21600 |
 | `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 500 |
 | `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 100000 |
 | `TWITTER_ENABLED` | Enable/disable Twitter posting | false |
 | `TELEGRAM_ENABLED` | Enable/disable Telegram bot | false |
 | `DRY_RUN` | Log instead of posting | false |
 | `LOG_LEVEL` | Logging verbosity | info |
+
+### Scaling Recommendation
+
+For single-instance deployments, in-memory anti-bot state is enough.
+
+For multi-instance deployments (e.g. 1000+ users, autoscaling workers), enable Redis:
+
+- `REDIS_ENABLED=true`
+- `REDIS_URL=redis://your-redis-host:6379`
+
+This keeps anti-bot wallet behavior state shared and consistent across all instances.
 
 ## Webhook Setup Guide
 

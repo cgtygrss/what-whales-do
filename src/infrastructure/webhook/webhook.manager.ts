@@ -26,7 +26,7 @@ interface HeliusWebhook {
     wallet: string;
     webhookURL: string;
     transactionTypes: string[];
-    accountAddresses: string[];
+    accountAddresses?: string[];
     webhookType: string;
     authHeader?: string;
 }
@@ -53,6 +53,26 @@ export class WebhookManager {
         this.webhookSecret = config.webhookSecret;
         this.accountAddresses = this.normalizeAddresses(config.accountAddresses);
         this.transactionTypes = this.normalizeTransactionTypes(config.transactionTypes);
+    }
+
+    private mapHeliusWebhook(wh: HeliusWebhook): WebhookRegistration {
+        return {
+            webhookId: wh.webhookID,
+            webhookUrl: wh.webhookURL,
+            accountAddresses: wh.accountAddresses || [],
+            transactionTypes: wh.transactionTypes || [],
+            webhookType: wh.webhookType as 'enhanced' | 'raw' | 'discord',
+            authHeader: wh.authHeader,
+        };
+    }
+
+    private async getWebhookDetailsSafe(webhookId: string): Promise<WebhookRegistration | null> {
+        try {
+            return await this.getWebhook(webhookId);
+        } catch (error) {
+            logger.warn(`Could not fetch detailed webhook ${webhookId}; using summary data for matching.`);
+            return null;
+        }
     }
 
     private normalizeAddresses(addresses?: string[]): string[] {
@@ -213,18 +233,20 @@ export class WebhookManager {
         try {
             const webhooks = await this.heliusRequest<HeliusWebhook[]>('GET', '/webhooks');
 
-            return webhooks.map((wh: HeliusWebhook) => ({
-                webhookId: wh.webhookID,
-                webhookUrl: wh.webhookURL,
-                accountAddresses: wh.accountAddresses || [],
-                transactionTypes: wh.transactionTypes || [],
-                webhookType: wh.webhookType as 'enhanced' | 'raw' | 'discord',
-                authHeader: wh.authHeader,
-            }));
+            return webhooks.map((wh: HeliusWebhook) => this.mapHeliusWebhook(wh));
         } catch (error) {
             logger.error('Failed to get webhooks:', error);
             throw error;
         }
+    }
+
+    /**
+     * Get detailed webhook by ID.
+     * Note: unlike GET /webhooks summary, this includes accountAddresses reliably.
+     */
+    async getWebhook(webhookId: string): Promise<WebhookRegistration> {
+        const webhook = await this.heliusRequest<HeliusWebhook>('GET', `/webhooks/${webhookId}`);
+        return this.mapHeliusWebhook(webhook);
     }
 
     /**
@@ -286,13 +308,21 @@ export class WebhookManager {
         const allWebhooks = await this.getAllWebhooks();
         const sameUrlWebhooks = allWebhooks.filter(wh => wh.webhookUrl === this.webhookUrl);
 
-        const matching = sameUrlWebhooks.find(wh => this.isMatchingWebhook(wh));
+        // Hydrate with per-ID details because summary endpoint can omit accountAddresses
+        const sameUrlDetailed = await Promise.all(
+            sameUrlWebhooks.map(async (webhook) => {
+                const detailed = await this.getWebhookDetailsSafe(webhook.webhookId);
+                return detailed || webhook;
+            })
+        );
+
+        const matching = sameUrlDetailed.find(wh => this.isMatchingWebhook(wh));
 
         if (matching) {
             logger.info(`Found matching webhook: ${matching.webhookId}`);
             this.registeredWebhookId = matching.webhookId;
 
-            const duplicates = sameUrlWebhooks.filter(wh => wh.webhookId !== matching.webhookId);
+            const duplicates = sameUrlDetailed.filter(wh => wh.webhookId !== matching.webhookId);
             if (duplicates.length > 0) {
                 logger.warn(
                     `Found ${duplicates.length} duplicate webhook(s) for same URL. Deleting duplicates to reduce credit usage.`
@@ -305,11 +335,11 @@ export class WebhookManager {
             return matching;
         }
 
-        if (sameUrlWebhooks.length > 0) {
+        if (sameUrlDetailed.length > 0) {
             logger.warn(
-                `Found ${sameUrlWebhooks.length} webhook(s) with outdated filters for URL ${this.webhookUrl}. Recreating with configured filters.`
+                `Found ${sameUrlDetailed.length} webhook(s) with outdated filters for URL ${this.webhookUrl}. Recreating with configured filters.`
             );
-            for (const webhook of sameUrlWebhooks) {
+            for (const webhook of sameUrlDetailed) {
                 await this.deleteWebhook(webhook.webhookId);
             }
         }
