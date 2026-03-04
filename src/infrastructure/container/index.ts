@@ -139,6 +139,7 @@ export class Container {
         this.register('signalEngine', signalEngine);
 
         const lifecycle = new AppLifecycleService(eventBus, config);
+        lifecycle.setTelegramService(telegramService);
         this.register('appLifecycle', lifecycle);
 
         const orchestrator = new WebhookOrchestratorService(

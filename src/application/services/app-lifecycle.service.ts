@@ -8,7 +8,7 @@
  * owns NO business logic; it is pure infrastructure orchestration.
  */
 
-import { IEventBus } from '../../domain/ports';
+import { IEventBus, ITelegramService } from '../../domain/ports';
 import {
     BotStartedEvent,
     BotStoppedEvent,
@@ -50,6 +50,8 @@ export class AppLifecycleService {
     };
 
     private webhookHandler: WebhookHandler | null = null;
+
+    private telegramService: ITelegramService | null = null;
 
     constructor(
         private readonly eventBus: IEventBus,
@@ -135,6 +137,11 @@ export class AppLifecycleService {
 
         await this.registerHeliusWebhook();
 
+        // Start Telegram polling so the bot can receive commands
+        if (this.telegramService) {
+            await this.telegramService.start();
+        }
+
         this.isReady = true;
 
         // Drain buffered payloads
@@ -156,6 +163,9 @@ export class AppLifecycleService {
     async stop(): Promise<void> {
         logger.info('Stopping Whale Tracker Bot...');
         this.isRunning = false;
+        if (this.telegramService) {
+            try { await this.telegramService.stop(); } catch (e) { logger.warn('Error stopping Telegram:', e); }
+        }
         if (this.webhookServer) await this.webhookServer.stop();
         if (this.webhookProcessor) this.webhookProcessor.stopSolPriceUpdates();
         this.stopKeepAlive();
@@ -173,6 +183,10 @@ export class AppLifecycleService {
     }
 
     // ─── Webhook Handler Registration ───────────────────────────
+
+    setTelegramService(service: ITelegramService): void {
+        this.telegramService = service;
+    }
 
     setWebhookHandler(handler: WebhookHandler): void {
         this.webhookHandler = handler;
