@@ -148,6 +148,9 @@ export interface WebhookConfig {
     publicUrl: string;
     secret?: string;
     minProcessSol: number;
+    minProcessUsd?: number;
+    transactionTypes: string[];
+    accountAddresses: string[];
 }
 
 export interface AppConfig {

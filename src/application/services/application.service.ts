@@ -3,7 +3,7 @@
  * Orchestrates the bot lifecycle and coordinates between use cases.
  *
  * Architecture:
- *  - Monitors ALL Jupiter swaps via Helius webhook.
+ *  - Monitors Helius webhook streams with configurable source filters.
  *  - Filters transactions by USD value (default >= $5,000).
  *  - When NO subscribers exist → transactions saved to DB only.
  *  - When subscribers exist → full processing with alerts pushed
@@ -101,6 +101,7 @@ export class ApplicationService {
             whaleThresholdSol: this.config.whaleThresholdSol,
             whaleThresholdUsd: this.config.whaleThresholdUsd,
             minProcessSol: this.config.webhook.minProcessSol,
+            minProcessUsd: this.config.webhook.minProcessUsd,
             highValueThresholdUsd: this.config.dbSaveThresholdUsd,
         });
 
@@ -212,7 +213,7 @@ export class ApplicationService {
             logger.info('✅ Bot started successfully!');
             logger.info(`📊 Active subscribers: ${this.subscriberCount}`);
             if (this.subscriberCount === 0) {
-                logger.info('💡 No subscribers yet — webhook events will be saved but no RPC credits consumed.');
+                logger.info('💡 No subscribers yet — webhook events will still arrive, but alerts are disabled.');
                 logger.info('💡 Have users send /subscribe to the Telegram bot to start receiving whale alerts.');
             }
         } catch (error) {
@@ -269,9 +270,11 @@ export class ApplicationService {
             apiKey: this.config.heliusApiKey,
             webhookUrl: `${this.config.webhook.publicUrl}${this.config.webhook.path}`,
             webhookSecret: this.config.webhook.secret,
+            accountAddresses: this.config.webhook.accountAddresses,
+            transactionTypes: this.config.webhook.transactionTypes,
         });
 
-        // Always monitor Jupiter program to catch ALL swaps
+        // Monitor according to configured source-side filters
         const registration = await this.webhookManager.ensureWebhookRegistered();
 
         logger.info(`✅ Helius webhook registered: ${registration.webhookId}`);
@@ -365,7 +368,7 @@ export class ApplicationService {
             const hasSubscribers = await this.hasActiveSubscribers();
 
             if (!hasSubscribers) {
-                logger.debug(`📥 Received ${transactions.length} tx(s) — no subscribers, saving to DB only (0 credits)`);
+                logger.debug(`📥 Received ${transactions.length} tx(s) — no subscribers, saving to DB only`);
             } else {
                 logger.info(`📊 Processing ${transactions.length} transaction(s) from webhook (${this.subscriberCount} subscriber(s))`);
             }
@@ -412,7 +415,15 @@ export class ApplicationService {
         logger.info('Configuration:');
         logger.info(`  - Alert threshold: \$${this.config.alertThresholdUsd} USD`);
         logger.info(`  - Min process SOL: ${this.config.webhook.minProcessSol} SOL`);
+        logger.info(`  - Min process USD: \$${this.config.webhook.minProcessUsd ?? 0} USD`);
         logger.info(`  - DB save threshold: \$${this.config.dbSaveThresholdUsd} USD`);
+        logger.info(`  - Webhook tx types: ${this.config.webhook.transactionTypes.join(', ')}`);
+        logger.info(
+            `  - Webhook monitored addresses: ${this.config.webhook.accountAddresses.length > 0
+                ? this.config.webhook.accountAddresses.length
+                : 'default (Jupiter program)'
+            }`
+        );
         logger.info(`  - Webhook URL: ${this.config.webhook.publicUrl}${this.config.webhook.path}`);
         logger.info(`  - Twitter enabled: ${this.config.twitter.enabled}`);
         logger.info(`  - Telegram enabled: ${this.config.telegram.enabled}`);

@@ -92,6 +92,10 @@ npm start
 | `WEBHOOK_PORT` | Port for webhook server | 3000 |
 | `WEBHOOK_PUBLIC_URL` | Public URL for webhooks | - |
 | `WEBHOOK_SECRET` | Auth secret for webhooks | - |
+| `WEBHOOK_MIN_PROCESS_SOL` | Minimum SOL amount parsed by processor | 50 |
+| `WEBHOOK_MIN_PROCESS_USD` | Minimum USD amount parsed by processor | 5000 |
+| `WEBHOOK_TRANSACTION_TYPES` | Comma-separated Helius tx types | SWAP |
+| `WEBHOOK_ACCOUNT_ADDRESSES` | Comma-separated monitored addresses (overrides default Jupiter program) | - |
 | `WHALE_THRESHOLD_SOL` | Minimum SOL for whale detection | 500 |
 | `WHALE_THRESHOLD_USD` | Minimum USD for whale detection | 100000 |
 | `TWITTER_ENABLED` | Enable/disable Twitter posting | false |
@@ -235,6 +239,9 @@ Commands supported via Telegram (send to your bot):
 - `/menu` - Open the interactive menu
 - `/subscribe` - Subscribe this chat to alerts
 - `/unsubscribe` - Unsubscribe this chat from alerts
+- `/insights [days]` - Whale + profit intelligence dashboard (1-30 days)
+- `/whales [days]` - Real whale wallets (bot-filtered)
+- `/profits [days]` - High-profit wallets (estimated realized PnL)
 
 Notes:
 - The bot runs in polling mode by default (no webhooks), so just supply the bot token and start the app.

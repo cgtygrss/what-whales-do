@@ -95,6 +95,25 @@ export class MongoTransactionRepository implements ITransactionRepository {
         return docs.map(doc => this.toEntity(doc));
     }
 
+    async getByTimeRange(
+        since: Date,
+        until?: Date,
+        limit: number = 5000
+    ): Promise<TransactionEntity[]> {
+        const query: Record<string, unknown> = {
+            timestamp: { $gte: since },
+        };
+
+        if (until) {
+            (query.timestamp as Record<string, unknown>).$lte = until;
+        }
+
+        const docs = await TransactionModel.find(query)
+            .sort({ timestamp: -1 })
+            .limit(limit);
+        return docs.map(doc => this.toEntity(doc));
+    }
+
     async getWhaleTransactions(
         since: Date,
         until?: Date

@@ -44,6 +44,8 @@ export function loadConfig(): AppConfig {
     }
 
     const heliusApiKey = getEnvVar('HELIUS_API_KEY');
+    const webhookTransactionTypes = getEnvVarArray('WEBHOOK_TRANSACTION_TYPES');
+    const webhookAccountAddresses = getEnvVarArray('WEBHOOK_ACCOUNT_ADDRESSES');
 
     configInstance = {
         // Helius
@@ -83,6 +85,11 @@ export function loadConfig(): AppConfig {
             publicUrl: getEnvVar('WEBHOOK_PUBLIC_URL', false) || '',
             secret: getEnvVar('WEBHOOK_SECRET', false) || undefined,
             minProcessSol: getEnvVarNumber('WEBHOOK_MIN_PROCESS_SOL', 50),
+            minProcessUsd: getEnvVarNumber('WEBHOOK_MIN_PROCESS_USD', 5000),
+            transactionTypes: webhookTransactionTypes.length > 0
+                ? webhookTransactionTypes
+                : ['SWAP'],
+            accountAddresses: webhookAccountAddresses,
         },
 
         // Whale Detection (transaction-size based)

@@ -4,13 +4,15 @@
  * Uses direct HTTP calls for CommonJS compatibility
  */
 
-import { HeliusTransactionType, WebhookRegistration } from './webhook.types';
+import { WebhookRegistration } from './webhook.types';
 import logger from '../../shared/utils/logger';
 
 export interface WebhookManagerConfig {
     apiKey: string;
     webhookUrl: string;
     webhookSecret?: string;
+    accountAddresses?: string[];
+    transactionTypes?: string[];
 }
 
 // Jupiter Aggregator v6 Program ID
@@ -41,12 +43,87 @@ export class WebhookManager {
     private apiKey: string;
     private webhookUrl: string;
     private webhookSecret?: string;
+    private accountAddresses: string[];
+    private transactionTypes: string[];
     private registeredWebhookId: string | null = null;
 
     constructor(config: WebhookManagerConfig) {
         this.apiKey = config.apiKey;
         this.webhookUrl = config.webhookUrl;
         this.webhookSecret = config.webhookSecret;
+        this.accountAddresses = this.normalizeAddresses(config.accountAddresses);
+        this.transactionTypes = this.normalizeTransactionTypes(config.transactionTypes);
+    }
+
+    private normalizeAddresses(addresses?: string[]): string[] {
+        if (!addresses || addresses.length === 0) {
+            return [JUPITER_PROGRAM_ID];
+        }
+
+        return Array.from(new Set(addresses.map(address => address.trim()).filter(Boolean)));
+    }
+
+    private normalizeTransactionTypes(transactionTypes?: string[]): string[] {
+        if (!transactionTypes || transactionTypes.length === 0) {
+            return ['SWAP'];
+        }
+
+        return Array.from(
+            new Set(
+                transactionTypes
+                    .map(type => type.trim().toUpperCase())
+                    .filter(Boolean)
+            )
+        );
+    }
+
+    private buildCreateWebhookRequest(): CreateWebhookRequest {
+        return {
+            webhookURL: this.webhookUrl,
+            accountAddresses: this.accountAddresses,
+            transactionTypes: this.transactionTypes,
+            webhookType: 'enhanced',
+            authHeader: this.webhookSecret,
+        };
+    }
+
+    private normalizeForCompare(values: string[], upperCase: boolean = false): string[] {
+        return Array.from(
+            new Set(
+                values
+                    .map(value => value.trim())
+                    .filter(Boolean)
+                    .map(value => (upperCase ? value.toUpperCase() : value))
+            )
+        ).sort();
+    }
+
+    private arraysEqual(left: string[], right: string[]): boolean {
+        if (left.length !== right.length) {
+            return false;
+        }
+
+        return left.every((value, index) => value === right[index]);
+    }
+
+    private isMatchingWebhook(webhook: WebhookRegistration): boolean {
+        if (webhook.webhookType !== 'enhanced') {
+            return false;
+        }
+
+        const expectedAddresses = this.normalizeForCompare(this.accountAddresses);
+        const expectedTypes = this.normalizeForCompare(this.transactionTypes, true);
+
+        const webhookAddresses = this.normalizeForCompare(webhook.accountAddresses || []);
+        const webhookTypes = this.normalizeForCompare(webhook.transactionTypes || [], true);
+
+        const authMatches = (webhook.authHeader || '') === (this.webhookSecret || '');
+
+        return (
+            authMatches &&
+            this.arraysEqual(expectedAddresses, webhookAddresses) &&
+            this.arraysEqual(expectedTypes, webhookTypes)
+        );
     }
 
     /**
@@ -92,19 +169,13 @@ export class WebhookManager {
     }
 
     /**
-     * Register a webhook to monitor Jupiter swaps
+     * Register a webhook with configured source-side filters
      */
     async registerJupiterWebhook(): Promise<WebhookRegistration> {
         try {
-            logger.info('Registering Jupiter webhook with Helius...');
+            logger.info('Registering filtered webhook with Helius...');
 
-            const request: CreateWebhookRequest = {
-                webhookURL: this.webhookUrl,
-                accountAddresses: [JUPITER_PROGRAM_ID],
-                transactionTypes: ['SWAP'] as HeliusTransactionType[],
-                webhookType: 'enhanced',
-                authHeader: this.webhookSecret,
-            };
+            const request = this.buildCreateWebhookRequest();
 
             const response = await this.heliusRequest<HeliusWebhook>(
                 'POST',
@@ -117,13 +188,15 @@ export class WebhookManager {
             const registration: WebhookRegistration = {
                 webhookId: response.webhookID,
                 webhookUrl: this.webhookUrl,
-                accountAddresses: [JUPITER_PROGRAM_ID],
-                transactionTypes: ['SWAP'],
+                accountAddresses: this.accountAddresses,
+                transactionTypes: this.transactionTypes,
                 webhookType: 'enhanced',
                 authHeader: this.webhookSecret,
             };
 
-            logger.info(`✅ Webhook registered successfully: ${response.webhookID}`);
+            logger.info(
+                `✅ Webhook registered successfully: ${response.webhookID} (types=${this.transactionTypes.join(',')}, addresses=${this.accountAddresses.length})`
+            );
             return registration;
         } catch (error) {
             logger.error('Failed to register webhook:', error);
@@ -207,16 +280,38 @@ export class WebhookManager {
 
     /**
      * Ensure webhook is registered, create if not exists.
-     * Always monitors Jupiter program to catch all large swaps.
+     * Recreates mismatched hooks to enforce configured filters.
      */
     async ensureWebhookRegistered(): Promise<WebhookRegistration> {
-        // Check if webhook already exists for this URL
-        const existing = await this.findWebhookByUrl(this.webhookUrl);
+        const allWebhooks = await this.getAllWebhooks();
+        const sameUrlWebhooks = allWebhooks.filter(wh => wh.webhookUrl === this.webhookUrl);
 
-        if (existing) {
-            logger.info(`Found existing webhook: ${existing.webhookId}`);
-            this.registeredWebhookId = existing.webhookId;
-            return existing;
+        const matching = sameUrlWebhooks.find(wh => this.isMatchingWebhook(wh));
+
+        if (matching) {
+            logger.info(`Found matching webhook: ${matching.webhookId}`);
+            this.registeredWebhookId = matching.webhookId;
+
+            const duplicates = sameUrlWebhooks.filter(wh => wh.webhookId !== matching.webhookId);
+            if (duplicates.length > 0) {
+                logger.warn(
+                    `Found ${duplicates.length} duplicate webhook(s) for same URL. Deleting duplicates to reduce credit usage.`
+                );
+                for (const duplicate of duplicates) {
+                    await this.deleteWebhook(duplicate.webhookId);
+                }
+            }
+
+            return matching;
+        }
+
+        if (sameUrlWebhooks.length > 0) {
+            logger.warn(
+                `Found ${sameUrlWebhooks.length} webhook(s) with outdated filters for URL ${this.webhookUrl}. Recreating with configured filters.`
+            );
+            for (const webhook of sameUrlWebhooks) {
+                await this.deleteWebhook(webhook.webhookId);
+            }
         }
 
         return this.registerJupiterWebhook();

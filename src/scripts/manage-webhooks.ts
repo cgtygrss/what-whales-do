@@ -37,6 +37,8 @@ async function main() {
         apiKey: config.heliusApiKey,
         webhookUrl: `${config.webhook.publicUrl}${config.webhook.path}`,
         webhookSecret: config.webhook.secret,
+        accountAddresses: config.webhook.accountAddresses,
+        transactionTypes: config.webhook.transactionTypes,
     });
 
     try {
@@ -62,8 +64,15 @@ async function main() {
             }
 
             case 'create': {
-                console.log('🔧 Creating Jupiter webhook...\n');
+                console.log('🔧 Creating filtered webhook...\n');
                 console.log(`  URL: ${config.webhook.publicUrl}${config.webhook.path}`);
+                console.log(`  Tx Types: ${config.webhook.transactionTypes.join(', ')}`);
+                console.log(
+                    `  Addresses: ${config.webhook.accountAddresses.length > 0
+                        ? config.webhook.accountAddresses.join(', ')
+                        : 'default Jupiter program'
+                    }`
+                );
                 
                 const registration = await manager.registerJupiterWebhook();
                 

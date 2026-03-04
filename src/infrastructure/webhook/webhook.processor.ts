@@ -25,6 +25,7 @@ export interface WebhookProcessorConfig {
     whaleThresholdSol: number;
     whaleThresholdUsd: number;
     minProcessSol: number;
+    minProcessUsd?: number;
     highValueThresholdUsd?: number;
     solPrice?: number;
 }
@@ -35,6 +36,7 @@ interface FilterMetrics {
     droppedNonSwap: number;
     droppedFailed: number;
     droppedBelowThreshold: number;
+    droppedBelowUsd: number;
     processed: number;
     lastLogTime: number;
 }
@@ -50,6 +52,7 @@ export class WebhookProcessor {
         droppedNonSwap: 0,
         droppedFailed: 0,
         droppedBelowThreshold: 0,
+        droppedBelowUsd: 0,
         processed: 0,
         lastLogTime: Date.now(),
     };
@@ -61,7 +64,9 @@ export class WebhookProcessor {
         this.config = config;
         this.solPrice = config.solPrice || DEFAULT_SOL_PRICE;
         this.highValueThresholdUsd = config.highValueThresholdUsd ?? 5000;
-        logger.info(`📊 WebhookProcessor initialized — min process threshold: ${config.minProcessSol} SOL (~$${config.minProcessSol * this.solPrice})`);
+        logger.info(
+            `📊 WebhookProcessor initialized — min process: ${config.minProcessSol} SOL (~$${config.minProcessSol * this.solPrice}), min USD: $${config.minProcessUsd ?? 0}`
+        );
 
         // Start periodic SOL price updates
         this.startSolPriceUpdates();
@@ -232,6 +237,14 @@ export class WebhookProcessor {
             return null;
         }
 
+        // EARLY EXIT 4: Drop transactions below configured USD threshold
+        // Keeps parsing aligned with alert/DB thresholds before token enrichment
+        const estimatedUsd = amountSol * this.solPrice;
+        if (this.config.minProcessUsd && estimatedUsd < this.config.minProcessUsd) {
+            this.metrics.droppedBelowUsd++;
+            return null;
+        }
+
         // Process token inputs (tokens leaving wallet)
         if (swap.tokenInputs && swap.tokenInputs.length > 0) {
             const input = swap.tokenInputs[0];
@@ -356,8 +369,15 @@ export class WebhookProcessor {
             return;
         }
 
-        const { totalReceived, droppedNonSwap, droppedFailed, droppedBelowThreshold, processed } = this.metrics;
-        const totalDropped = droppedNonSwap + droppedFailed + droppedBelowThreshold;
+        const {
+            totalReceived,
+            droppedNonSwap,
+            droppedFailed,
+            droppedBelowThreshold,
+            droppedBelowUsd,
+            processed,
+        } = this.metrics;
+        const totalDropped = droppedNonSwap + droppedFailed + droppedBelowThreshold + droppedBelowUsd;
         const filterRate = totalReceived > 0 ? ((totalDropped / totalReceived) * 100).toFixed(1) : '0';
 
         logger.info(`📊 Webhook Filter Metrics (last ${Math.round(METRICS_LOG_INTERVAL_MS / 60000)}min):`);
@@ -365,6 +385,7 @@ export class WebhookProcessor {
         logger.info(`   Dropped (non-swap): ${droppedNonSwap}`);
         logger.info(`   Dropped (failed tx): ${droppedFailed}`);
         logger.info(`   Dropped (below ${this.config.minProcessSol} SOL): ${droppedBelowThreshold}`);
+        logger.info(`   Dropped (below $${this.config.minProcessUsd ?? 0}): ${droppedBelowUsd}`);
         logger.info(`   Processed: ${processed}`);
         logger.info(`   Filter rate: ${filterRate}% filtered out`);
 
@@ -374,6 +395,7 @@ export class WebhookProcessor {
             droppedNonSwap: 0,
             droppedFailed: 0,
             droppedBelowThreshold: 0,
+            droppedBelowUsd: 0,
             processed: 0,
             lastLogTime: now,
         };

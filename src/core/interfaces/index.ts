@@ -33,6 +33,7 @@ export interface ITransactionRepository {
     save(transaction: TransactionEntity): Promise<TransactionEntity>;
     getUntweeted(limit: number): Promise<TransactionEntity[]>;
     getByWallet(walletAddress: string, limit: number): Promise<TransactionEntity[]>;
+    getByTimeRange(since: Date, until?: Date, limit?: number): Promise<TransactionEntity[]>;
     getWhaleTransactions(since: Date, until?: Date): Promise<TransactionEntity[]>;
     getRecent(limit: number): Promise<TransactionEntity[]>;
     markAsTweeted(signature: string, tweetId: string): Promise<TransactionEntity | null>;
