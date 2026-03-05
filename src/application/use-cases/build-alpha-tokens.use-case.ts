@@ -23,7 +23,7 @@ export class BuildAlphaTokensUseCase {
     ) {}
 
     async execute(input: AlphaTokensInput = {}): Promise<AlphaReport> {
-        const days = clamp(Math.floor(input.days ?? 3), 1, 14);
+        const days = clamp(Math.floor(input.days ?? 1), 1, 14);
         const topN = clamp(Math.floor(input.topN ?? 8), 1, 15);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 7000), 200, 20_000);
         const key = `alpha:${days}:${topN}:${maxTx}`;

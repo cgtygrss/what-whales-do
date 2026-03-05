@@ -269,25 +269,25 @@ export class TelegramCommandHandler {
 
         // /insights [days] — whale + profit dashboard
         this.bot.onText(/^\/insights(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 7));
+            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 1));
             await this.sendInsights(msg.chat.id, days);
         });
 
         // /whales [days] — real whale wallets
         this.bot.onText(/^\/whales(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 7));
+            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 1));
             await this.sendWhaleWallets(msg.chat.id, days, 7);
         });
 
         // /profits [days] — high-profit wallets
         this.bot.onText(/^\/profits(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 7));
+            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 1));
             await this.sendProfitWallets(msg.chat.id, days, 7);
         });
 
         // /smartmoney [days] — smart money consensus
         this.bot.onText(/^\/smartmoney(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 7));
+            const days = Math.min(30, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 1));
             await this.sendSmartMoney(msg.chat.id, days);
         });
 
@@ -298,7 +298,7 @@ export class TelegramCommandHandler {
                 this.sendWithNav(msg.chat.id, '⚠️ Usage: /token &lt;symbol_or_address&gt; [days]');
                 return;
             }
-            const days = Math.min(30, Math.max(1, match?.[2] ? parseInt(match[2], 10) : 7));
+            const days = Math.min(30, Math.max(1, match?.[2] ? parseInt(match[2], 10) : 1));
             await this.sendTokenReport(msg.chat.id, tokenQuery, days);
         });
 
@@ -312,19 +312,19 @@ export class TelegramCommandHandler {
 
         // /moves [hours] — real-time whale moves
         this.bot.onText(/^\/moves(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const hours = Math.min(48, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 6));
+            const hours = Math.min(48, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 24));
             await this.sendWhaleMoves(msg.chat.id, hours);
         });
 
         // /dump [hours] — whale dump warnings
         this.bot.onText(/^\/dump(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const hours = Math.min(72, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 4));
+            const hours = Math.min(72, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 24));
             await this.sendDumpWarnings(msg.chat.id, hours);
         });
 
         // /alpha [days] — alpha token scanner
         this.bot.onText(/^\/alpha(?:@\w+)?(?:\s+(\d+))?$/i, async (msg, match) => {
-            const days = Math.min(14, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 3));
+            const days = Math.min(14, Math.max(1, match?.[1] ? parseInt(match[1], 10) : 1));
             await this.sendAlphaTokens(msg.chat.id, days);
         });
 
@@ -440,25 +440,25 @@ export class TelegramCommandHandler {
                         await this.sendTopTransactions(chatId, 5);
                         break;
                     case data === 'menu_insights':
-                        await this.sendInsights(chatId, 7);
+                        await this.sendInsights(chatId, 1);
                         break;
                     case data === 'menu_whales':
-                        await this.sendWhaleWallets(chatId, 7, 7);
+                        await this.sendWhaleWallets(chatId, 1, 7);
                         break;
                     case data === 'menu_profits':
-                        await this.sendProfitWallets(chatId, 7, 7);
+                        await this.sendProfitWallets(chatId, 1, 7);
                         break;
                     case data === 'menu_smartmoney':
-                        await this.sendSmartMoney(chatId, 7);
+                        await this.sendSmartMoney(chatId, 1);
                         break;
                     case data === 'menu_moves':
-                        await this.sendWhaleMoves(chatId, 6);
+                        await this.sendWhaleMoves(chatId, 24);
                         break;
                     case data === 'menu_dump':
-                        await this.sendDumpWarnings(chatId, 4);
+                        await this.sendDumpWarnings(chatId, 24);
                         break;
                     case data === 'menu_alpha':
-                        await this.sendAlphaTokens(chatId, 3);
+                        await this.sendAlphaTokens(chatId, 1);
                         break;
                     case data === 'menu_subscribe':
                         await this.handleSubscribeCallback(chatId);

@@ -23,7 +23,7 @@ export class BuildSmartMoneyUseCase {
     ) {}
 
     async execute(input: InsightsInput = {}): Promise<SmartMoneyConsensusReport> {
-        const days = clamp(Math.floor(input.days ?? 7), 1, 30);
+        const days = clamp(Math.floor(input.days ?? 1), 1, 30);
         const topN = clamp(Math.floor(input.topN ?? 10), 1, 20);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 7000), 200, 20_000);
         const key = `smartmoney:${days}:${topN}:${maxTx}`;

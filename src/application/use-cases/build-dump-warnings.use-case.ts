@@ -22,7 +22,7 @@ export class BuildDumpWarningsUseCase {
     ) {}
 
     async execute(input: DumpWarningsInput = {}): Promise<DumpWarningsReport> {
-        const hours = clamp(Math.floor(input.hours ?? 4), 1, 72);
+        const hours = clamp(Math.floor(input.hours ?? 24), 1, 72);
         const topN = clamp(Math.floor(input.topN ?? 5), 1, 50);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 8000), 200, 20_000);
         const key = `dumpWarnings:${hours}:${topN}:${maxTx}`;

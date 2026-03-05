@@ -28,7 +28,7 @@ export class BuildInsightsReportUseCase {
     ) {}
 
     async execute(input: InsightsInput = {}): Promise<WalletInsightsReport> {
-        const days = clamp(Math.floor(input.days ?? 7), 1, 30);
+        const days = clamp(Math.floor(input.days ?? 1), 1, 30);
         const topN = clamp(Math.floor(input.topN ?? 5), 1, 10);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 5000), 200, 20_000);
         const key = `report:${days}:${topN}:${maxTx}`;

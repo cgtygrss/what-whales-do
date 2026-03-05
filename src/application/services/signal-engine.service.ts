@@ -17,7 +17,7 @@ export class SignalEngineService {
     private lastSignalAt = 0;
     private lastSignalDirection: SignalDirection | null = null;
 
-    private readonly SIGNAL_WINDOW_MS = 20 * 60 * 1000;
+    private readonly SIGNAL_WINDOW_MS = 24 * 60 * 60 * 1000;
     private readonly SIGNAL_MIN_SAMPLE_SIZE = 10;
     private readonly SIGNAL_MIN_DIRECTIONAL_VOLUME_USD = 300_000;
     private readonly SIGNAL_MIN_CONFIDENCE = 62;

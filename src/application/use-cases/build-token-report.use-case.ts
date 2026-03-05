@@ -23,7 +23,7 @@ export class BuildTokenReportUseCase {
     ) {}
 
     async execute(input: TokenReportInput): Promise<TokenReport | null> {
-        const days = clamp(Math.floor(input.days ?? 7), 1, 30);
+        const days = clamp(Math.floor(input.days ?? 1), 1, 30);
         const topN = clamp(Math.floor(input.topN ?? 5), 1, 10);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 7000), 200, 20_000);
         const query = input.tokenQuery.trim();

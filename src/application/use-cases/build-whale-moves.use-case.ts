@@ -22,7 +22,7 @@ export class BuildWhaleMovesUseCase {
     ) {}
 
     async execute(input: WhaleMovesInput = {}): Promise<WhaleMovesReport> {
-        const hours = clamp(Math.floor(input.hours ?? 6), 1, 48);
+        const hours = clamp(Math.floor(input.hours ?? 24), 1, 48);
         const limit = clamp(Math.floor(input.limit ?? 15), 1, 30);
         const maxTx = clamp(Math.floor(input.maxTransactions ?? 5000), 200, 20_000);
         const key = `whalemoves:${hours}:${limit}:${maxTx}`;
