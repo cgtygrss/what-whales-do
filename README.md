@@ -1,12 +1,8 @@
-<img src="docs/portfolio-cover.webp" alt="Concept illustration for What Whales Do" width="180" align="right" />
-
 # What Whales Do
 
 Follow large Solana wallet transactions and turn on-chain activity into searchable records and timely alerts.
 
 **TypeScript · Solana · Helius · MongoDB · Telegram**
-
-<br clear="all" />
 
 ## Features
 
