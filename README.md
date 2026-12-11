@@ -1,6 +1,12 @@
-# 🐋 What Whales Do - Solana Whale Tracker Bot
+<img src="docs/portfolio-cover.webp" alt="Concept illustration for What Whales Do" width="180" align="right" />
 
-A production-ready bot that monitors Solana blockchain for whale activity using Helius API, saves identified whales to MongoDB, and posts alerts to Twitter.
+# What Whales Do
+
+Follow large Solana wallet transactions and turn on-chain activity into searchable records and timely alerts.
+
+**TypeScript · Solana · Helius · MongoDB · Telegram**
+
+<br clear="all" />
 
 ## Features
 
@@ -9,7 +15,7 @@ A production-ready bot that monitors Solana blockchain for whale activity using 
 - 💾 **Whale Database** - Automatically saves and scores whale wallets in MongoDB
 - 🐦 **Twitter Integration** - Posts engaging whale alerts with multiple templates
 - 📊 **Statistics Tracking** - Monitors bot performance and activity
-- 🔒 **Production Ready** - Docker, PM2, graceful shutdown, error handling
+- Docker and PM2 configuration, graceful shutdown and error handling
 
 ## Prerequisites
 
@@ -31,10 +37,10 @@ npm install
 Copy the example environment file and fill in your credentials:
 
 ```bash
-cp .env.example .env
+touch .env
 ```
 
-Edit `.env` with your API keys:
+Edit `.env` with your API keys. The configuration loader requires all four Twitter credentials even when Twitter publishing is disabled. Telegram credentials are required when enabling Telegram alerts. The complete configuration is in [src/config/index.ts](src/config/index.ts).
 
 ```env
 HELIUS_API_KEY=your_helius_api_key
@@ -146,13 +152,6 @@ The bot uses multiple tweet templates for variety:
 - 🔴 Sell templates
 - 🧵 Thread templates for detailed analysis
 
-## Rate Limits
-
-- **Helius Free Tier**: 10 requests/second
-- **Twitter Free Tier**: 1,500 tweets/month
-
-The bot respects these limits with built-in rate limiting.
-
 ## Troubleshooting
 
 ### MongoDB Connection Issues
@@ -195,6 +194,6 @@ Notes:
 - The bot runs in polling mode by default (no webhooks), so just supply the bot token and start the app.
 - For production it's recommended to provide `TELEGRAM_CHAT_ID` (a numeric chat id) to ensure alerts are sent to the correct chat.
 
-## License
+## Package metadata
 
-ISC
+The package declares ISC in `package.json`.
